@@ -138,20 +138,42 @@ export function getContainmentPlaybook(finding: FindingRow): ContainmentPlaybook
     };
   }
 
-  if (key === "site_firebase_open_db" || key === "firestore_open_rules") {
+  if (
+    key === "site_firebase_open_db" ||
+    key === "firestore_open_rules" ||
+    key === "firebase_firestore_open_collection" ||
+    key === "firebase_rtdb_open_read" ||
+    key === "firebase_storage_public_bucket"
+  ) {
     const fbUrl =
       finding.url && finding.url.startsWith("https://console.firebase.google.com")
         ? finding.url
         : "https://console.firebase.google.com/";
     return {
       headline: "Contain in 60 seconds — lock Firebase Test Mode rules",
-      urgencyLabel: "Open Firebase database",
+      urgencyLabel: "Open Firebase backend",
       providerLabel: "Open Firebase Rules ↗",
       revokeUrl: fbUrl,
       steps: [
-        "Open Firebase Console → Firestore / Realtime Database → Rules and replace `if true` with `if request.auth != null` immediately and click Publish.",
-        "Scope document paths to the authenticated owner (`request.auth.uid == userId`) and commit `firestore.rules` to your repository.",
+        "Open Firebase Console → Firestore / Realtime Database / Storage → Rules and replace `if true` with `if request.auth != null` immediately and click Publish.",
+        "Scope paths to the authenticated owner (`request.auth.uid == userId`) and commit `firestore.rules` / `storage.rules` to git.",
         "Click Re-check now to confirm unauthenticated queries return 403.",
+      ],
+    };
+  }
+
+  if (key === "pocketbase_public_collection") {
+    const adminUrl =
+      finding.url && finding.url.startsWith("https://") ? finding.url : null;
+    return {
+      headline: "Contain in 60 seconds — lock PocketBase Collection API Rules",
+      urgencyLabel: "Public PocketBase collection",
+      providerLabel: adminUrl ? "Open PocketBase Admin ↗" : null,
+      revokeUrl: adminUrl,
+      steps: [
+        "Open PocketBase Admin (`/_/`) → Collections → API Rules and change empty public List/View rules (`\"\"`) to `@request.auth.id != \"\"` (or locked admin-only).",
+        "Scope sensitive collections (`users`, `orders`, `messages`) to the owning user (`id = @request.auth.id`).",
+        "Click Re-check now in Bulwark to verify unauthenticated listing is closed.",
       ],
     };
   }

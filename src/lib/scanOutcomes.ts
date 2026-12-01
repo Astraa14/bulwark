@@ -139,7 +139,12 @@ const EXTRA_SHIP_BLOCKER_KEYS = new Set([
   "sql_raw_interpolation",
   "command_injection_exec",
   "compromised_script_source",
+  "convex_unauthenticated_mutation",
+  "server_action_unauthenticated_mutation",
   "firestore_open_rules",
+  "firebase_firestore_open_collection",
+  "firebase_rtdb_open_read",
+  "pocketbase_public_collection",
   "dns_dangling_cname",
   "supabase_anon_readable_table",
   "site_supabase_anon_exposure",
@@ -205,8 +210,25 @@ export function findingImpactSummary(finding: FindingRow): string {
   if (key === "third_party_script_no_sri") {
     return "If the external CDN is compromised or serves a modified package, browsers will execute it without hash verification.";
   }
-  if (key === "site_firebase_open_db" || key === "firestore_open_rules") {
+  if (
+    key === "site_firebase_open_db" ||
+    key === "firestore_open_rules" ||
+    key === "firebase_firestore_open_collection" ||
+    key === "firebase_rtdb_open_read"
+  ) {
     return "Unauthenticated visitors can read or overwrite documents in your live Firebase database.";
+  }
+  if (key === "firebase_storage_public_bucket") {
+    return "Anyone can enumerate and download uploaded files in this Firebase Cloud Storage bucket.";
+  }
+  if (key === "pocketbase_public_collection") {
+    return "Unauthenticated callers can list and read records from this PocketBase collection.";
+  }
+  if (key === "convex_unauthenticated_mutation" || key === "server_action_unauthenticated_mutation") {
+    return "Any unauthenticated client can invoke this backend mutation directly to alter or delete data.";
+  }
+  if (key === "convex_http_cors_permissive") {
+    return "Third-party origins can read authenticated Convex HTTP action responses.";
   }
   if (key === "supabase_auth_autoconfirm_enabled" || key === "supabase_anonymous_auth_enabled") {
     return "Bots can mint `authenticated` Supabase JWTs without owning a verified email inbox.";

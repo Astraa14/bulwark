@@ -24,10 +24,20 @@ const { exposureWindowLabel, getContainmentPlaybook } = await import(
   "../src/lib/containmentPlaybook.ts"
 );
 const {
+  normalizeBackendConnectionInput,
+  scanConvexDeployment,
+  scanFirebaseProject,
+  scanPocketBaseProject,
+} = await import("./backends.mjs");
+const {
   buildCorrelatedAssetInventory,
   buildOwaspControlMatrix,
   computePostureGrade,
 } = await import("../src/lib/compliance.ts");
+const { detectUnconnectedBackends, findCorrelatedFindings } = await import(
+  "../src/lib/correlation.ts"
+);
+const { buildFixPrompt } = await import("../src/lib/fixPrompt.ts");
 const { createFakeDb } = await import("./test-support/fake-db.mjs");
 const { createGitHubFetch } = await import("./test-support/github-fixtures.mjs");
 
@@ -890,4 +900,176 @@ test("OWASP compliance matrix and posture grading stay honest on unscanned layer
   const webAsset = assets.find((a) => a.kind === "website");
   assert.ok(webAsset.linkedTo.some((l) => l.includes("projref12345 (connected)")));
   assert.ok(webAsset.linkedTo.some((l) => l.includes("octo/vibeapp")));
+});
+
+// ---------------------------------------------------------------------------
+// Multi-backend expansion (Firebase / Convex / PocketBase) & 3-layer correlation
+// ---------------------------------------------------------------------------
+
+test("refuses privileged admin credentials on Firebase and Convex connections", () => {
+  assert.throws(
+    () =>
+      normalizeBackendConnectionInput({
+        backendProvider: "firebase",
+        projectRef: "my-vibe-fb",
+        apiKey: '{"type":"service_account","private_key":"..."}',
+      }),
+    /read-only/i,
+  );
+  assert.throws(
+    () =>
+      normalizeBackendConnectionInput({
+        backendProvider: "convex",
+        projectRef: "happy-otter-123",
+        apiKey: "prod:happy-otter-123|secret",
+      }),
+    /read-only/i,
+  );
+});
+
+test("scans connected Firebase, Convex, and PocketBase backends end-to-end", async () => {
+  const fakeLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+
+  const fbFetch = async (input) => {
+    const url = String(input);
+    if (url.includes("/documents/users?")) {
+      return new Response(JSON.stringify({ documents: [{ name: "doc1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url === "https://vibe-fb-99-default-rtdb.firebaseio.com/.json?shallow=true") {
+      return new Response(JSON.stringify({ accounts: true }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("firebasestorage.googleapis.com/v0/b/vibe-fb-99.firebasestorage.app/o")) {
+      return new Response(JSON.stringify({ items: [{ name: "avatar.png" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(null, { status: 403 });
+  };
+
+  const fbResult = await scanFirebaseProject(
+    "vibe-fb-99",
+    "https://vibe-fb-99.firebaseapp.com",
+    "public-attacker-view",
+    { fetchImpl: fbFetch, lookup: fakeLookup },
+  );
+  assert.equal(fbResult.status, "completed");
+  const fbKeys = fbResult.findings.map((f) => f.check_key);
+  assert.ok(fbKeys.includes("firebase_firestore_open_collection"));
+  assert.ok(fbKeys.includes("firebase_rtdb_open_read"));
+  assert.ok(fbKeys.includes("firebase_storage_public_bucket"));
+
+  const convexFetch = async (input) => {
+    const url = String(input);
+    if (url === "https://happy-otter-123.convex.cloud/version") {
+      return new Response("ok", { status: 200 });
+    }
+    if (url === "https://happy-otter-123.convex.site/") {
+      return new Response("ok", {
+        status: 200,
+        headers: {
+          "access-control-allow-origin": "https://bulwark-cors-probe.example",
+          "access-control-allow-credentials": "true",
+        },
+      });
+    }
+    return new Response(null, { status: 404 });
+  };
+  const cvxResult = await scanConvexDeployment("happy-otter-123", {
+    fetchImpl: convexFetch,
+    lookup: fakeLookup,
+  });
+  assert.ok(cvxResult.findings.some((f) => f.check_key === "convex_http_cors_permissive"));
+
+  const pbFetch = async (input) => {
+    const url = String(input);
+    if (url === "https://pb.example.com/api/health") {
+      return new Response(JSON.stringify({ code: 200 }), { status: 200 });
+    }
+    if (url === "https://pb.example.com/api/collections/users/records?perPage=1&fields=id") {
+      return new Response(JSON.stringify({ totalItems: 14, items: [{ id: "u1" }] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ code: 403 }), { status: 403 });
+  };
+  const pbResult = await scanPocketBaseProject("https://pb.example.com", {
+    fetchImpl: pbFetch,
+    lookup: fakeLookup,
+  });
+  assert.equal(pbResult.status, "completed");
+  assert.ok(pbResult.findings.some((f) => f.check_key === "pocketbase_public_collection"));
+});
+
+test("flags unauthenticated Convex mutations and Next.js Server Actions while passing authenticated ones", () => {
+  const badConvex = `import { mutation } from "./_generated/server";\nexport const deleteOrder = mutation({ handler: async (ctx, args) => { await ctx.db.delete(args.id); } });`;
+  const cvxFindings = scanVibeCodeFootguns(badConvex, "convex/orders.ts", CTX);
+  assert.ok(cvxFindings.some((f) => f.check_key === "convex_unauthenticated_mutation"));
+
+  const safeConvex = `import { mutation } from "./_generated/server";\nexport const deleteOrder = mutation({ handler: async (ctx, args) => { const user = await ctx.auth.getUserIdentity(); if (!user) throw new Error("unauth"); await ctx.db.delete(args.id); } });`;
+  assert.equal(scanVibeCodeFootguns(safeConvex, "convex/orders.ts", CTX).length, 0);
+
+  const badAction = `"use server";\nexport async function removeAccount(id: string) {\n  await prisma.user.delete({ where: { id } });\n}`;
+  const saFindings = scanVibeCodeFootguns(badAction, "app/actions/account.ts", CTX);
+  assert.ok(saFindings.some((f) => f.check_key === "server_action_unauthenticated_mutation"));
+});
+
+test("correlates findings across Website, GitHub, and Backend into one stack-wide AI fix prompt", () => {
+  const sites = [{ id: SITE_ID, domain: "vibeapp.com", status: "verified" }];
+  const ghFinding = {
+    id: "f-gh",
+    site_id: null,
+    platform: "github",
+    resource: "octo/vibeapp",
+    check_key: "supabase_migration_missing_rls",
+    affected_resource: "migration_table:orders",
+    title: "Migration creates table without RLS: orders",
+    severity: "high",
+    status: "open",
+  };
+  const sbFinding = {
+    id: "f-sb",
+    site_id: null,
+    platform: "supabase",
+    resource: "proj1234567890",
+    check_key: "supabase_anon_readable_table",
+    affected_resource: "anon_table:orders",
+    title: "Unauthenticated anon key can read 18 rows in `orders`",
+    severity: "critical",
+    status: "open",
+  };
+  const webFinding = {
+    id: "f-web",
+    site_id: SITE_ID,
+    platform: null,
+    check_key: "site_supabase_anon_exposure",
+    affected_resource: "supabase:proj1234567890:orders",
+    title: "Live Supabase table `orders` exposes 18 rows to visitors",
+    severity: "critical",
+    status: "open",
+  };
+
+  const linked = findCorrelatedFindings(webFinding, [ghFinding, sbFinding, webFinding], sites, []);
+  assert.equal(linked.length, 2, "website finding should link to both GitHub migration and Supabase backend findings");
+
+  const prompt = buildFixPrompt(webFinding, "vibeapp.com", "nextjs-vercel", linked);
+  assert.match(prompt, /Connected findings across your stack/);
+  assert.match(prompt, /GitHub Repo · octo\/vibeapp/);
+  assert.match(prompt, /Supabase Backend · proj1234567890/);
+
+  const hintsBefore = detectUnconnectedBackends([webFinding], sites, []);
+  assert.equal(hintsBefore.length, 1);
+  assert.equal(hintsBefore[0].projectRef, "proj1234567890");
+
+  const hintsAfter = detectUnconnectedBackends([webFinding], sites, [
+    { id: "c1", type: "supabase", backendProvider: "supabase", projectRef: "proj1234567890" },
+  ]);
+  assert.equal(hintsAfter.length, 0);
 });

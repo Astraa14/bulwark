@@ -188,10 +188,12 @@ export type RecheckResult = {
 };
 
 export type ConnectionType = "github" | "supabase";
+export type BackendProvider = "supabase" | "firebase" | "convex" | "pocketbase";
 
 export type ConnectionRow = {
   id: string;
   type: ConnectionType;
+  backendProvider?: BackendProvider;
   label: string | null;
   preview: string;
   lastCheckedAt: string | null;
@@ -572,6 +574,7 @@ export async function listConnections(): Promise<ConnectionRow[]> {
 
 export async function addConnection(input: {
   type: ConnectionType;
+  backendProvider?: BackendProvider;
   label?: string;
   githubUsername?: string;
   token?: string;
@@ -585,8 +588,10 @@ export async function addConnection(input: {
     body.githubUsername = input.githubUsername ?? "";
     body.token = input.token ?? "";
   } else {
+    body.backendProvider = input.backendProvider ?? "supabase";
     body.projectRef = input.projectRef ?? "";
     body.projectName = input.projectName ?? null;
+    if (input.projectUrl) body.projectUrl = input.projectUrl;
     body.apiKey = input.apiKey ?? "";
   }
   const res = await apiPost<{ connection: ConnectionRow }>(

@@ -26,7 +26,7 @@ export type ComplianceControlRow = {
 
 export type UnifiedAssetRow = {
   key: string;
-  kind: "website" | "github" | "supabase";
+  kind: "website" | "github" | "supabase" | "firebase" | "convex" | "pocketbase";
   name: string;
   statusLabel: string;
   lastCheckedAt: string | null;
@@ -145,6 +145,13 @@ function matchesControl(controlId: string, checkKey: string): boolean {
         checkKey === "site_supabase_anon_exposure" ||
         checkKey === "site_firebase_open_db" ||
         checkKey === "firestore_open_rules" ||
+        checkKey === "firebase_firestore_open_collection" ||
+        checkKey === "firebase_rtdb_open_read" ||
+        checkKey === "firebase_storage_public_bucket" ||
+        checkKey === "pocketbase_public_collection" ||
+        checkKey === "convex_unauthenticated_mutation" ||
+        checkKey === "server_action_unauthenticated_mutation" ||
+        checkKey === "convex_http_cors_permissive" ||
         checkKey === "supabase_table_no_rls" ||
         checkKey === "supabase_table_permissive_policy" ||
         checkKey === "supabase_migration_missing_rls" ||
@@ -495,23 +502,32 @@ export function buildCorrelatedAssetInventory({
       });
     }
     if (conn.type === "supabase") {
+      const provider = conn.backendProvider ?? "supabase";
       const ref = (conn.projectRef ?? "").toLowerCase();
       const sbOpen = open.filter(
-        (f) => f.platform === "supabase" && (f.resource === ref || f.connection_id === conn.id),
+        (f) =>
+          f.platform === "supabase" &&
+          (f.resource === ref || f.resource === `${provider}:${ref}` || f.connection_id === conn.id),
       );
       const linked: string[] = [];
       for (const site of sites) {
-        const bundledOnSite = findings.some(
-          (f) =>
-            f.site_id === site.id &&
-            String(f.affected_resource ?? "").toLowerCase().startsWith(`supabase:${ref}:`),
-        );
+        const bundledOnSite = findings.some((f) => {
+          if (f.site_id !== site.id) return false;
+          const ar = String(f.affected_resource ?? "").toLowerCase();
+          return (
+            ar.startsWith(`supabase:${ref}:`) ||
+            ar.startsWith(`firebase:firestore:${ref}:`) ||
+            ar.includes(ref)
+          );
+        });
         if (bundledOnSite) linked.push(`Website: ${site.domain}`);
       }
       assets.push({
-        key: `supabase:${conn.id}`,
-        kind: "supabase",
-        name: conn.projectName ? `${conn.projectName} (${ref})` : ref || conn.label || "Supabase project",
+        key: `${provider}:${conn.id}`,
+        kind: provider,
+        name: conn.projectName
+          ? `${conn.projectName} (${ref})`
+          : ref || conn.label || `${provider} backend`,
         statusLabel: conn.lastScanStatus ?? "connected",
         lastCheckedAt: conn.lastCheckedAt,
         openFindings: sbOpen.length,

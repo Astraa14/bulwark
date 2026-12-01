@@ -1,16 +1,24 @@
+import {
+  PUBLIC_PROBE_SENTINEL,
+  normalizeBackendConnectionInput,
+  parseBackendRef,
+} from "./backends.mjs";
 import { decrypt, encrypt, maskSecret } from "./crypto.mjs";
 import { normalizeSupabaseConnection } from "./supabase-config.mjs";
 
 function publicConnection(row, type) {
   let preview = "••••••••";
   try {
-    preview = maskSecret(decrypt(row.token_encrypted ?? row.api_key_encrypted ?? ""));
+    const rawSecret = decrypt(row.token_encrypted ?? row.api_key_encrypted ?? "");
+    preview = rawSecret === PUBLIC_PROBE_SENTINEL ? "Public probe (no secret)" : maskSecret(rawSecret);
   } catch {
     preview = "unreadable";
   }
+  const parsedBackend = type === "supabase" ? parseBackendRef(row.project_ref) : null;
   return {
     id: row.id,
     type,
+    ...(parsedBackend ? { backendProvider: parsedBackend.provider } : {}),
     label: row.label ?? null,
     preview,
     lastCheckedAt: row.last_checked_at,
@@ -20,7 +28,12 @@ function publicConnection(row, type) {
     lastScanError: row.last_scan_error ?? null,
     lastScanCoverage: row.last_scan_coverage ?? null,
     ...(row.github_username ? { githubUsername: row.github_username } : {}),
-    ...(row.project_ref ? { projectRef: row.project_ref, projectName: row.project_name } : {}),
+    ...(row.project_ref
+      ? {
+          projectRef: parsedBackend ? parsedBackend.target : row.project_ref,
+          projectName: row.project_name,
+        }
+      : {}),
     ...(type === "supabase"
       ? {
           autoScanEnabled: row.auto_scan_enabled ?? true,
@@ -42,9 +55,17 @@ export async function listConnections(db, userId, table) {
 }
 
 export async function addConnection(db, userId, table, input) {
+  const backendProvider = String(input?.backendProvider ?? "supabase")
+    .trim()
+    .toLowerCase();
+  const isAlternateBackend =
+    table !== "github_connections" && backendProvider !== "supabase";
+
   const secret = String(input?.token ?? input?.apiKey ?? "").trim();
-  if (!secret) throw new Error("Missing token or API key.");
-  if (secret.length < 10) throw new Error("That token looks too short to be valid.");
+  if (!isAlternateBackend) {
+    if (!secret) throw new Error("Missing token or API key.");
+    if (secret.length < 10) throw new Error("That token looks too short to be valid.");
+  }
 
   const base = {
     user_id: userId,
@@ -59,6 +80,15 @@ export async function addConnection(db, userId, table, input) {
       ...base,
       github_username: githubUsername,
       token_encrypted: encrypt(secret),
+    };
+  } else if (isAlternateBackend) {
+    const normalized = normalizeBackendConnectionInput(input);
+    insertFields = {
+      ...base,
+      project_ref: normalized.projectRef,
+      project_name: String(input?.projectName ?? "").trim() || null,
+      project_url_encrypted: encrypt(normalized.projectUrl),
+      api_key_encrypted: encrypt(normalized.apiKey),
     };
   } else {
     const { projectRef, projectUrl } = normalizeSupabaseConnection(input);

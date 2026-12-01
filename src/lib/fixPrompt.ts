@@ -1,3 +1,4 @@
+import type { CorrelatedFinding } from "./correlation.ts";
 import { findingImpactSummary, isShipBlocker } from "./scanOutcomes.ts";
 import type { FindingRow, SiteStack } from "./workspace.ts";
 
@@ -26,6 +27,7 @@ export function buildFixPrompt(
   finding: FindingRow,
   targetLabel: string,
   stack?: SiteStack | null,
+  correlated: CorrelatedFinding[] = [],
 ): string {
   const lines: string[] = [
     `Fix this security finding detected by Bulwark (${sourceKind(finding)}):`,
@@ -64,6 +66,16 @@ export function buildFixPrompt(
   }
   if (finding.explanation) {
     lines.push("", "Existing explanation:", finding.explanation);
+  }
+  if (correlated.length > 0) {
+    lines.push(
+      "",
+      "Connected findings across your stack (fix together so code and live backend stay in sync):",
+      ...correlated.map(
+        (c) =>
+          `- [${c.layerLabel} · ${c.targetLabel}] ${c.finding.title}${c.finding.affected_resource ? ` (${c.finding.affected_resource})` : ""} — ${c.relationship}`,
+      ),
+    );
   }
 
   lines.push(
@@ -109,10 +121,25 @@ export function buildFixPrompt(
     );
   } else if (
     finding.check_key === "site_firebase_open_db" ||
-    finding.check_key === "firestore_open_rules"
+    finding.check_key === "firestore_open_rules" ||
+    finding.check_key === "firebase_firestore_open_collection" ||
+    finding.check_key === "firebase_rtdb_open_read" ||
+    finding.check_key === "firebase_storage_public_bucket"
   ) {
     lines.push(
-      "3. Lock down Firebase Security Rules (`firestore.rules` / Realtime Database rules) so reads and writes require `request.auth != null` and match the owning `request.auth.uid`.",
+      "3. Lock down Firebase Security Rules (`firestore.rules` / `storage.rules` / Realtime Database rules) so reads and writes require `request.auth != null` and match the owning `request.auth.uid`.",
+    );
+  } else if (finding.check_key === "convex_unauthenticated_mutation") {
+    lines.push(
+      "3. Verify `const identity = await ctx.auth.getUserIdentity()` at the start of the Convex mutation/action (or switch internal helpers to `internalMutation` / `internalAction`).",
+    );
+  } else if (finding.check_key === "server_action_unauthenticated_mutation") {
+    lines.push(
+      "3. Authenticate the caller inside the `\"use server\"` action before running Prisma/Drizzle `update` or `delete`, and scope the `where` clause to the authenticated `user.id`.",
+    );
+  } else if (finding.check_key === "pocketbase_public_collection") {
+    lines.push(
+      "3. Set PocketBase Collection List/View API Rules to `@request.auth.id != \"\"` (or owner-scoped `user = @request.auth.id`) instead of an empty public rule.",
     );
   } else if (
     finding.check_key === "supabase_auth_autoconfirm_enabled" ||

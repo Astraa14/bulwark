@@ -11,6 +11,7 @@ import {
   shortDate,
   updateGitHubSchedule,
   type addConnection,
+  type BackendProvider,
   type ConnectionRow,
   type ConnectionType,
   type GitHubRepoSchedule,
@@ -18,6 +19,22 @@ import {
   type ScanStatus,
 } from "@/lib/workspace";
 import { Button, Dot } from "./Ui";
+
+const BACKEND_PROVIDERS: { id: BackendProvider; label: string }[] = [
+  { id: "supabase", label: "Supabase" },
+  { id: "firebase", label: "Firebase" },
+  { id: "convex", label: "Convex" },
+  { id: "pocketbase", label: "PocketBase" },
+];
+
+function providerTitle(c: ConnectionRow): string {
+  if (c.type === "github") return "GitHub";
+  const p = c.backendProvider ?? "supabase";
+  if (p === "firebase") return "Firebase";
+  if (p === "convex") return "Convex";
+  if (p === "pocketbase") return "PocketBase";
+  return "Supabase";
+}
 
 export function ConnectionsSection({
   connections,
@@ -46,9 +63,11 @@ export function ConnectionsSection({
   ) => Promise<void>;
 }) {
   const [addType, setAddType] = useState<ConnectionType | null>(null);
+  const [backendProvider, setBackendProvider] = useState<BackendProvider>("supabase");
   const [ghUsername, setGhUsername] = useState("");
   const [ghToken, setGhToken] = useState("");
   const [sbRef, setSbRef] = useState("");
+  const [sbUrl, setSbUrl] = useState("");
   const [sbName, setSbName] = useState("");
   const [sbKey, setSbKey] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -67,9 +86,11 @@ export function ConnectionsSection({
 
   const closeAddForm = () => {
     setAddType(null);
+    setBackendProvider("supabase");
     setGhUsername("");
     setGhToken("");
     setSbRef("");
+    setSbUrl("");
     setSbName("");
     setSbKey("");
     setLocalError(null);
@@ -105,20 +126,32 @@ export function ConnectionsSection({
         });
         setNotice("GitHub connection saved. Load its repositories to choose what to scan.");
       } else if (addType === "supabase") {
-        const projectRef = sbRef.trim().toLowerCase();
-        if (!/^[a-z0-9]{10,32}$/.test(projectRef)) {
-          throw new Error(
-            "Project ref must be the 10–32 character reference from the Supabase project URL.",
-          );
+        if (backendProvider === "supabase") {
+          const projectRef = sbRef.trim().toLowerCase();
+          if (!/^[a-z0-9]{10,32}$/.test(projectRef)) {
+            throw new Error(
+              "Project ref must be the 10–32 character reference from the Supabase project URL.",
+            );
+          }
+          if (!sbKey.trim()) throw new Error("Enter the project's publishable (anon) key.");
+          await onAdd({
+            type: "supabase",
+            backendProvider: "supabase",
+            projectRef,
+            projectName: sbName.trim() || undefined,
+            apiKey: sbKey.trim(),
+          });
+        } else {
+          await onAdd({
+            type: "supabase",
+            backendProvider,
+            projectRef: sbRef.trim(),
+            projectUrl: sbUrl.trim() || undefined,
+            projectName: sbName.trim() || undefined,
+            apiKey: sbKey.trim() || undefined,
+          });
         }
-        if (!sbKey.trim()) throw new Error("Enter the project's publishable (anon) key.");
-        await onAdd({
-          type: "supabase",
-          projectRef,
-          projectName: sbName.trim() || undefined,
-          apiKey: sbKey.trim(),
-        });
-        setNotice("Supabase connection saved. Run a scan when ready.");
+        setNotice("Data backend connection saved. Run a scan when ready.");
       }
       closeAddForm();
     } catch (err) {
@@ -284,6 +317,13 @@ export function ConnectionsSection({
       if (coverage.skippedLarge) parts.push(`${coverage.skippedLarge} large files skipped`);
       if (coverage.skippedNonText) parts.push(`${coverage.skippedNonText} non-text skipped`);
       if (coverage.skippedUnreadable) parts.push(`${coverage.skippedUnreadable} unreadable`);
+    } else if ((connection.backendProvider ?? "supabase") !== "supabase") {
+      if (typeof coverage.tablesInspected === "number") {
+        parts.push(`${coverage.tablesInspected} collections probed`);
+      }
+      if (Array.isArray(coverage.notes) && coverage.notes[0]) {
+        parts.push(String(coverage.notes[0]));
+      }
     } else {
       parts.push(`${coverage.tablesInspected ?? 0} tables inspected`);
       if (typeof coverage.anonReadableTables === "number" && coverage.anonReadableTables > 0) {
@@ -307,11 +347,10 @@ export function ConnectionsSection({
     <>
       <section className="card setting-list">
         <div className="setting-title">
-          <h3>Connected platforms</h3>
+          <h3>Connected code &amp; data backends</h3>
           <p>
-            Read-only connections to GitHub and Supabase. Bulwark never writes to your
-            repositories or projects. Signing in with GitHub is identity only; repository
-            access comes from the read-only token you add here.
+            Read-only connections to GitHub repositories and your data backend (Supabase, Firebase,
+            Convex, or PocketBase). Bulwark never writes to your repositories or databases.
           </p>
           <div className="title-actions">
             <button
@@ -328,7 +367,7 @@ export function ConnectionsSection({
               onClick={() => setAddType("supabase")}
               disabled={addType !== null || busy !== null}
             >
-              + Connect Supabase
+              + Connect Data Backend
             </button>
           </div>
         </div>
@@ -347,17 +386,18 @@ export function ConnectionsSection({
           </div>
         ) : (
           connections.map((c) => {
+            const kindTitle = providerTitle(c);
             const subject =
               c.label ||
-              (c.type === "github" ? c.githubUsername : c.projectName) ||
-              (c.type === "github" ? "GitHub" : "Supabase");
+              (c.type === "github" ? c.githubUsername : c.projectName || c.projectRef) ||
+              kindTitle;
             const coverage = coverageSummary(c);
             const webhookUrl = apiUrl(`/api/webhooks/github/${c.id}`);
             return (
               <div className="record" key={c.id}>
                 <div className="record-head">
                   <div className="record-title">
-                    <h3>{c.type === "github" ? "GitHub" : "Supabase"}</h3>
+                    <h3>{kindTitle}</h3>
                     <p>{subject}</p>
                   </div>
                   <span className="record-status">
@@ -697,10 +737,10 @@ export function ConnectionsSection({
           >
             <div className="modal-head">
               <div>
-                <h2 id="connect-supabase-title">Connect Supabase</h2>
+                <h2 id="connect-supabase-title">Connect Data Backend</h2>
                 <p>
-                  Checks storage buckets, API connectivity and Row Level Security metadata.
-                  Credentials are encrypted at rest and used read-only.
+                  100% read-only external posture checks across Supabase, Firebase, Convex, and
+                  PocketBase (0 bytes of user row values read).
                 </p>
               </div>
               <button type="button" className="modal-close" onClick={closeAddForm} aria-label="Close">
@@ -713,45 +753,141 @@ export function ConnectionsSection({
                 void submitConnection();
               }}
             >
-              <div className="field-block">
-                <label htmlFor="sb-ref">Project ref</label>
-                <input
-                  id="sb-ref"
-                  autoComplete="off"
-                  autoFocus
-                  value={sbRef}
-                  onChange={(e) => setSbRef(e.target.value)}
-                  placeholder="abcdefghijklmnop"
-                />
-                <small className="field-help">
-                  The subdomain in https://&lt;ref&gt;.supabase.co.
-                </small>
+              <div className="provider-pills" role="tablist" aria-label="Backend provider">
+                {BACKEND_PROVIDERS.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`summary-chip ${backendProvider === item.id ? "active" : ""}`}
+                    onClick={() => {
+                      setBackendProvider(item.id);
+                      setLocalError(null);
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
               </div>
+
+              {backendProvider === "supabase" && (
+                <>
+                  <div className="field-block">
+                    <label htmlFor="sb-ref">Project ref</label>
+                    <input
+                      id="sb-ref"
+                      autoComplete="off"
+                      autoFocus
+                      value={sbRef}
+                      onChange={(e) => setSbRef(e.target.value)}
+                      placeholder="abcdefghijklmnop"
+                    />
+                    <small className="field-help">
+                      The subdomain in https://&lt;ref&gt;.supabase.co.
+                    </small>
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor="sb-key">Publishable (anon) key</label>
+                    <input
+                      id="sb-key"
+                      type="password"
+                      autoComplete="off"
+                      value={sbKey}
+                      onChange={(e) => setSbKey(e.target.value)}
+                      placeholder="sb_publishable_… or eyJ…"
+                    />
+                    <small className="field-help">
+                      Service-role and sb_secret_ keys are refused. Optional policy-level RLS uses
+                      supabase/customer/bulwark_check_rls.sql.
+                    </small>
+                  </div>
+                </>
+              )}
+
+              {backendProvider === "firebase" && (
+                <>
+                  <div className="field-block">
+                    <label htmlFor="fb-ref">Firebase project ID</label>
+                    <input
+                      id="fb-ref"
+                      autoComplete="off"
+                      autoFocus
+                      value={sbRef}
+                      onChange={(e) => setSbRef(e.target.value)}
+                      placeholder="my-vibe-app-123"
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor="fb-url">Realtime Database URL (optional)</label>
+                    <input
+                      id="fb-url"
+                      autoComplete="off"
+                      value={sbUrl}
+                      onChange={(e) => setSbUrl(e.target.value)}
+                      placeholder="https://my-vibe-app-123-default-rtdb.firebaseio.com"
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor="fb-key">Public web API key (optional)</label>
+                    <input
+                      id="fb-key"
+                      autoComplete="off"
+                      value={sbKey}
+                      onChange={(e) => setSbKey(e.target.value)}
+                      placeholder="AIza… (never paste a service-account JSON key)"
+                    />
+                    <small className="field-help">
+                      Probes Cloud Firestore, Realtime Database, and Cloud Storage buckets for
+                      unauthenticated Test Mode access.
+                    </small>
+                  </div>
+                </>
+              )}
+
+              {backendProvider === "convex" && (
+                <div className="field-block">
+                  <label htmlFor="cvx-ref">Convex deployment slug</label>
+                  <input
+                    id="cvx-ref"
+                    autoComplete="off"
+                    autoFocus
+                    value={sbRef}
+                    onChange={(e) => setSbRef(e.target.value)}
+                    placeholder="happy-otter-123"
+                  />
+                  <small className="field-help">
+                    From https://&lt;slug&gt;.convex.cloud. Pair with GitHub so Bulwark also scans
+                    convex/*.ts mutations for missing ctx.auth.getUserIdentity() checks.
+                  </small>
+                </div>
+              )}
+
+              {backendProvider === "pocketbase" && (
+                <div className="field-block">
+                  <label htmlFor="pb-url">PocketBase public URL</label>
+                  <input
+                    id="pb-url"
+                    autoComplete="off"
+                    autoFocus
+                    value={sbUrl}
+                    onChange={(e) => setSbUrl(e.target.value)}
+                    placeholder="https://pb.yourdomain.com"
+                  />
+                  <small className="field-help">
+                    Checks /api/health and verifies Collection List/View API Rules are not left
+                    publicly readable without authentication.
+                  </small>
+                </div>
+              )}
+
               <div className="field-block">
-                <label htmlFor="sb-name">Project name (optional)</label>
+                <label htmlFor="sb-name">Display label (optional)</label>
                 <input
                   id="sb-name"
                   autoComplete="off"
                   value={sbName}
                   onChange={(e) => setSbName(e.target.value)}
-                  placeholder="My Project"
+                  placeholder="Production DB"
                 />
-              </div>
-              <div className="field-block">
-                <label htmlFor="sb-key">Publishable (anon) key</label>
-                <input
-                  id="sb-key"
-                  type="password"
-                  autoComplete="off"
-                  value={sbKey}
-                  onChange={(e) => setSbKey(e.target.value)}
-                  placeholder="sb_publishable_… or eyJ…"
-                />
-                <small className="field-help">
-                  Service-role and sb_secret_ keys are refused. RLS inspection needs the helper at
-                  supabase/customer/bulwark_check_rls.sql; without it, RLS is reported as not
-                  checked rather than safe.
-                </small>
               </div>
               {localError && <p className="modal-error">{localError}</p>}
               <div className="modal-actions">

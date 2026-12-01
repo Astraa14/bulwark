@@ -102,6 +102,8 @@ const GITHUB_CONFIG_CHECK_KEYS = new Set([
   "sql_raw_interpolation",
   "command_injection_exec",
   "compromised_script_source",
+  "convex_unauthenticated_mutation",
+  "server_action_unauthenticated_mutation",
   "supabase_migration_missing_rls",
   "supabase_function_unverified_jwt",
   "gitignore_missing_env",
@@ -127,7 +129,13 @@ export function platformCheckGroupForFinding(platform, checkKey) {
     if (key === "supabase_anon_readable_table" || key === "supabase_anon_rpc_exposed") {
       return "anon_surface";
     }
-    if (key === "supabase_public_storage") return "storage";
+    if (key === "supabase_public_storage" || key === "firebase_storage_public_bucket") {
+      return "storage";
+    }
+    if (key === "firebase_firestore_open_collection") return "firestore";
+    if (key === "firebase_rtdb_open_read") return "rtdb";
+    if (key === "convex_http_cors_permissive") return "http_actions_cors";
+    if (key === "pocketbase_public_collection") return "collections";
     if (
       key === "supabase_auth_autoconfirm_enabled" ||
       key === "supabase_anonymous_auth_enabled"

@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { alertNewFindings } from "./alerts.mjs";
+import {
+  parseBackendRef,
+  scanConvexDeployment,
+  scanFirebaseProject,
+  scanPocketBaseProject,
+} from "./backends.mjs";
 import { resolvePartialScanFindings } from "./check-groups.mjs";
 import { resolveConnection } from "./connections.mjs";
 import { scanGitHubRepo } from "./github.mjs";
@@ -184,6 +190,7 @@ export async function scanSupabaseConnection({
   appUrl = process.env.BULWARK_APP_URL ?? "http://localhost:8443",
   logger = console,
 }) {
+  const parsedBackend = parseBackendRef(connection.projectRef);
   const resource =
     connection.projectRef ??
     new URL(connection.projectUrl).hostname.split(".")[0];
@@ -193,10 +200,24 @@ export async function scanSupabaseConnection({
   if (!scanId) scanId = randomUUID();
   assertScanId(scanId);
 
-  const result = await scanSupabaseProject(connection.projectUrl, connection.apiKey, {
-    fetchImpl,
-    lookup,
-  });
+  let result;
+  if (parsedBackend.provider === "firebase") {
+    result = await scanFirebaseProject(
+      parsedBackend.target,
+      connection.projectUrl,
+      connection.apiKey,
+      { fetchImpl, lookup },
+    );
+  } else if (parsedBackend.provider === "convex") {
+    result = await scanConvexDeployment(parsedBackend.target, { fetchImpl, lookup });
+  } else if (parsedBackend.provider === "pocketbase") {
+    result = await scanPocketBaseProject(connection.projectUrl, { fetchImpl, lookup });
+  } else {
+    result = await scanSupabaseProject(connection.projectUrl, connection.apiKey, {
+      fetchImpl,
+      lookup,
+    });
+  }
   const finishedAt = new Date().toISOString();
 
   const persisted = await persistPlatformScan(

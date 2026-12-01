@@ -1,19 +1,42 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { KEY_PROVIDERS } from "@/lib/scanOutcomes";
-import { createSite, scanSiteNow, verifySite, type SiteRow } from "@/lib/workspace";
+import { KEY_PROVIDERS, STACK_OPTIONS } from "@/lib/scanOutcomes";
+import {
+  createSite,
+  scanSiteNow,
+  setSiteStack,
+  verifySite,
+  type addConnection,
+  type BackendProvider,
+  type ConnectionRow,
+  type SiteRow,
+  type SiteStack,
+} from "@/lib/workspace";
 import { Button, Dot } from "./Ui";
+
+const BACKEND_TABS: { id: BackendProvider; label: string }[] = [
+  { id: "supabase", label: "Supabase" },
+  { id: "firebase", label: "Firebase" },
+  { id: "convex", label: "Convex" },
+  { id: "pocketbase", label: "PocketBase" },
+];
 
 export function Modal({
   type,
   close,
   onChanged,
   onAddKey,
+  onAddConnection,
+  onGoConnections,
+  connections = [],
   initialSite,
 }: {
   type: "site" | "key";
   close: () => void;
   onChanged: () => void;
   onAddKey?: (input: { provider: string; key: string; label?: string; model?: string }) => Promise<unknown>;
+  onAddConnection?: (input: Parameters<typeof addConnection>[0]) => Promise<unknown>;
+  onGoConnections?: () => void;
+  connections?: ConnectionRow[];
   initialSite?: SiteRow | null;
 }) {
   useEffect(() => {
@@ -23,13 +46,33 @@ export function Modal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [close]);
-  const [step, setStep] = useState<"form" | "verify" | "done">(initialSite ? "verify" : "form");
+
+  const [step, setStep] = useState<"form" | "verify" | "layers">(initialSite ? "verify" : "form");
   const [domain, setDomain] = useState("");
+  const [stack, setStack] = useState<SiteStack>("nextjs-vercel");
   const [site, setSite] = useState<SiteRow | null>(initialSite ?? null);
+  const [verifiedNow, setVerifiedNow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [method, setMethod] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+
+  // Inline Layer 2 (GitHub) & Layer 3 (Data Backend) quick-connect state
+  const [showGhForm, setShowGhForm] = useState(false);
+  const [ghUsername, setGhUsername] = useState("");
+  const [ghToken, setGhToken] = useState("");
+  const [ghConnectedLocal, setGhConnectedLocal] = useState(false);
+
+  const [showBackendForm, setShowBackendForm] = useState(false);
+  const [backendProvider, setBackendProvider] = useState<BackendProvider>("supabase");
+  const [backendRef, setBackendRef] = useState("");
+  const [backendUrl, setBackendUrl] = useState("");
+  const [backendKey, setBackendKey] = useState("");
+  const [backendName, setBackendName] = useState("");
+  const [backendConnectedLocal, setBackendConnectedLocal] = useState(false);
+  const [layerNotice, setLayerNotice] = useState<string | null>(null);
+
+  // BYOK AI key modal state
   const [provider, setProvider] = useState<keyof typeof KEY_PROVIDERS>("openai");
   const [keyValue, setKeyValue] = useState("");
   const [keyLabel, setKeyLabel] = useState("");
@@ -132,7 +175,10 @@ export function Modal({
     setError(null);
     try {
       const created = await createSite(domain);
-      setSite(created);
+      if (stack) {
+        await setSiteStack(created.id, stack).catch(() => undefined);
+      }
+      setSite({ ...created, stack });
       setStep("verify");
       onChanged();
     } catch (err) {
@@ -149,7 +195,8 @@ export function Modal({
     try {
       const res = await verifySite(site.id);
       setMethod(res.method);
-      setStep("done");
+      setVerifiedNow(true);
+      setStep("layers");
       onChanged();
       scanSiteNow(site.id).then(onChanged).catch(() => undefined);
     } catch (err) {
@@ -159,19 +206,87 @@ export function Modal({
     }
   };
 
+  const connectGitHubInline = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onAddConnection || busy) return;
+    setBusy(true);
+    setError(null);
+    setLayerNotice(null);
+    try {
+      if (!ghUsername.trim()) throw new Error("Enter your GitHub username or organization.");
+      if (!ghToken.trim()) throw new Error("Enter a read-only Personal Access Token.");
+      await onAddConnection({
+        type: "github",
+        githubUsername: ghUsername.trim(),
+        token: ghToken.trim(),
+      });
+      setGhConnectedLocal(true);
+      setShowGhForm(false);
+      setGhUsername("");
+      setGhToken("");
+      setLayerNotice("GitHub connected. You can pick repositories to scan anytime.");
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const connectBackendInline = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onAddConnection || busy) return;
+    setBusy(true);
+    setError(null);
+    setLayerNotice(null);
+    try {
+      await onAddConnection({
+        type: "supabase",
+        backendProvider,
+        projectRef: backendRef.trim(),
+        projectUrl: backendUrl.trim() || undefined,
+        projectName: backendName.trim() || undefined,
+        apiKey: backendKey.trim() || undefined,
+      });
+      setBackendConnectedLocal(true);
+      setShowBackendForm(false);
+      setBackendRef("");
+      setBackendUrl("");
+      setBackendKey("");
+      setBackendName("");
+      setLayerNotice(`${backendProvider[0].toUpperCase()}${backendProvider.slice(1)} backend connected.`);
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const hasGitHub = ghConnectedLocal || connections.some((c) => c.type === "github");
+  const hasBackend = backendConnectedLocal || connections.some((c) => c.type === "supabase");
+  const stepNum = step === "form" ? 1 : step === "verify" ? 2 : 3;
+
   return (
     <div className="modal-wrap">
       <button type="button" className="modal-scrim" onClick={close} aria-label="Close" />
-      <div className="modal card" role="dialog" aria-modal="true" aria-labelledby="modal-site-title">
+      <div className="modal card modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-site-title">
         <div className="modal-head">
           <div>
-            <h2 id="modal-site-title">{step === "form" ? "Add a site" : step === "verify" ? "Prove you own it" : "Site connected"}</h2>
+            <small className="modal-step-kicker">STEP {stepNum} OF 3 · FULL-STACK PROTECTION</small>
+            <h2 id="modal-site-title">
+              {step === "form"
+                ? "Add your project"
+                : step === "verify"
+                  ? "Verify domain ownership"
+                  : "Connect your code & backend"}
+            </h2>
             <p>
               {step === "form"
-                ? "Connect a domain to begin monitoring."
+                ? "Start with your live domain and stack — next you can link your repo and database."
                 : step === "verify"
-                  ? "Add one of these records, then verify."
-                  : "Bulwark will scan it within a minute."}
+                  ? "Prove you control this domain with DNS or a meta tag."
+                  : "Bulwark is strongest when your Website, GitHub Repo, and Data Backend work together."}
             </p>
           </div>
           <button type="button" className="modal-close" onClick={close} aria-label="Close">
@@ -181,18 +296,33 @@ export function Modal({
 
         {step === "form" && (
           <form onSubmit={submitDomain}>
-            <label>Domain</label>
+            <label htmlFor="site-domain-input">Live domain</label>
             <input
+              id="site-domain-input"
               value={domain}
               onChange={(e) => setDomain(e.target.value)}
-              placeholder="example.com"
+              placeholder="myapp.com"
               autoFocus
             />
+            <label htmlFor="site-stack-select">App stack</label>
+            <select
+              id="site-stack-select"
+              value={stack}
+              onChange={(e) => setStack(e.target.value as SiteStack)}
+            >
+              {STACK_OPTIONS.map((opt) => (
+                <option value={opt.value} key={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
             {error && <p className="modal-error">{error}</p>}
-            <Button type="submit" dark disabled={busy}>{busy ? "Adding…" : "Continue"}</Button>
+            <Button type="submit" dark disabled={busy}>
+              {busy ? "Adding…" : "Continue →"}
+            </Button>
             <p className="modal-note">
-              Next you will prove ownership with a DNS record or a meta tag. Only add sites you
-              control — Bulwark refuses to scan a domain you have not verified.
+              Bulwark is 100% read-only across all 3 layers: your live domain, your GitHub
+              repository, and your data backend (Supabase, Firebase, Convex, PocketBase, or SQL).
             </p>
           </form>
         )}
@@ -200,7 +330,8 @@ export function Modal({
         {step === "verify" && site && (
           <>
             <p className="modal-note">
-              Choose one method. DNS is fastest, but records can take a few minutes to propagate.
+              Choose one method. DNS is fastest, or continue to connect your repo &amp; backend while
+              DNS propagates.
             </p>
             <div className="verify-box">
               <small>OPTION 1 — DNS TXT RECORD</small>
@@ -236,11 +367,7 @@ export function Modal({
                 </button>
               </div>
               <ol className="verify-steps">
-                <li>Paste the tag into the <code>&lt;head&gt;</code> of your homepage's HTML.</li>
-                <li>
-                  Deploy it so the live page serves the tag. Bulwark reads the HTML your server
-                  sends, so a tag injected by JavaScript will not be found.
-                </li>
+                <li>Paste the tag into the <code>&lt;head&gt;</code> of your homepage&apos;s HTML and deploy.</li>
                 <li>Press Verify now.</li>
               </ol>
             </div>
@@ -249,19 +376,213 @@ export function Modal({
               <Button dark onClick={verify} disabled={busy}>
                 {busy ? "Checking…" : "Verify now"}
               </Button>
-              <Button onClick={close} disabled={busy}>Later</Button>
+              <Button
+                onClick={() => {
+                  setError(null);
+                  setStep("layers");
+                }}
+                disabled={busy}
+              >
+                Continue to Repo &amp; Backend →
+              </Button>
             </div>
           </>
         )}
 
-        {step === "done" && (
-          <div className="success">
-            <Dot />
-            <h2>Verified via {method === "dns" ? "DNS TXT" : "meta tag"}</h2>
-            <p>Monitoring has started. The first scan is running now.</p>
-            <Button dark onClick={close}>
-              Done
-            </Button>
+        {step === "layers" && (
+          <div className="layers-step">
+            {layerNotice && <p className="save-note">{layerNotice}</p>}
+            {error && <p className="modal-error">{error}</p>}
+
+            <div className="layer-checklist">
+              <div className="layer-item connected">
+                <div className="layer-item-head">
+                  <div>
+                    <span className="layer-num">1</span>
+                    <strong>Live Website · {site?.domain}</strong>
+                  </div>
+                  <span className="tag">
+                    <Dot tone={verifiedNow ? "healthy" : "medium"} />
+                    {verifiedNow
+                      ? `Verified (${method === "dns" ? "DNS TXT" : "meta tag"})`
+                      : "Pending DNS verify"}
+                  </span>
+                </div>
+                <p>
+                  {verifiedNow
+                    ? "First external scan is running now (TLS, headers, lazy JS chunks, takeover CNAMEs)."
+                    : "Saved in Sites — click Verify once your DNS record propagates."}
+                </p>
+              </div>
+
+              <div className={`layer-item ${hasGitHub ? "connected" : ""}`}>
+                <div className="layer-item-head">
+                  <div>
+                    <span className="layer-num">2</span>
+                    <strong>Code Repository · GitHub</strong>
+                  </div>
+                  {hasGitHub ? (
+                    <span className="tag">
+                      <Dot tone="healthy" />
+                      Connected
+                    </span>
+                  ) : onAddConnection ? (
+                    <Button onClick={() => setShowGhForm((v) => !v)}>
+                      {showGhForm ? "Close" : "+ Connect GitHub"}
+                    </Button>
+                  ) : null}
+                </div>
+                <p>
+                  Catches server-side bugs Website scans cannot see: unauthenticated AI routes,
+                  unsigned Stripe webhooks, SSRF, SQL/shell injection, Convex/Server Action auth
+                  gaps, lockfile CVEs, and git-history secrets.
+                </p>
+                {showGhForm && !hasGitHub && (
+                  <form className="inline-layer-form" onSubmit={connectGitHubInline}>
+                    <input
+                      value={ghUsername}
+                      onChange={(e) => setGhUsername(e.target.value)}
+                      placeholder="GitHub username or org (e.g. octocat)"
+                      autoComplete="off"
+                    />
+                    <input
+                      type="password"
+                      value={ghToken}
+                      onChange={(e) => setGhToken(e.target.value)}
+                      placeholder="Fine-grained PAT (Contents: Read-only)"
+                      autoComplete="off"
+                    />
+                    <Button type="submit" dark disabled={busy}>
+                      {busy ? "Connecting…" : "Save GitHub connection"}
+                    </Button>
+                  </form>
+                )}
+              </div>
+
+              <div className={`layer-item ${hasBackend ? "connected" : ""}`}>
+                <div className="layer-item-head">
+                  <div>
+                    <span className="layer-num">3</span>
+                    <strong>Data &amp; Auth Backend</strong>
+                  </div>
+                  {hasBackend ? (
+                    <span className="tag">
+                      <Dot tone="healthy" />
+                      Connected
+                    </span>
+                  ) : onAddConnection ? (
+                    <Button onClick={() => setShowBackendForm((v) => !v)}>
+                      {showBackendForm ? "Close" : "+ Connect Backend"}
+                    </Button>
+                  ) : null}
+                </div>
+                <p>
+                  Read-only live checks for <strong>Supabase</strong>, <strong>Firebase</strong>,{" "}
+                  <strong>Convex</strong>, or <strong>PocketBase</strong> (0 bytes of user row data
+                  read). Using Prisma, Drizzle, or Neon Postgres? Connecting GitHub in Layer 2
+                  automatically scans your SQL, Server Actions, and DB URIs.
+                </p>
+                {showBackendForm && !hasBackend && (
+                  <form className="inline-layer-form" onSubmit={connectBackendInline}>
+                    <div className="provider-pills" role="tablist" aria-label="Backend provider">
+                      {BACKEND_TABS.map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          className={`summary-chip ${backendProvider === tab.id ? "active" : ""}`}
+                          onClick={() => {
+                            setBackendProvider(tab.id);
+                            setError(null);
+                          }}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                    {backendProvider === "supabase" && (
+                      <>
+                        <input
+                          value={backendRef}
+                          onChange={(e) => setBackendRef(e.target.value)}
+                          placeholder="Supabase project ref (from https://<ref>.supabase.co)"
+                          autoComplete="off"
+                        />
+                        <input
+                          type="password"
+                          value={backendKey}
+                          onChange={(e) => setBackendKey(e.target.value)}
+                          placeholder="Publishable / anon key (service_role refused)"
+                          autoComplete="off"
+                        />
+                      </>
+                    )}
+                    {backendProvider === "firebase" && (
+                      <>
+                        <input
+                          value={backendRef}
+                          onChange={(e) => setBackendRef(e.target.value)}
+                          placeholder="Firebase project ID (e.g. my-vibe-app-123)"
+                          autoComplete="off"
+                        />
+                        <input
+                          value={backendUrl}
+                          onChange={(e) => setBackendUrl(e.target.value)}
+                          placeholder="Realtime DB URL (optional, https://...firebaseio.com)"
+                          autoComplete="off"
+                        />
+                        <input
+                          value={backendKey}
+                          onChange={(e) => setBackendKey(e.target.value)}
+                          placeholder="Public web API key AIza... (optional — never service account)"
+                          autoComplete="off"
+                        />
+                      </>
+                    )}
+                    {backendProvider === "convex" && (
+                      <input
+                        value={backendRef}
+                        onChange={(e) => setBackendRef(e.target.value)}
+                        placeholder="Convex deployment slug (e.g. happy-otter-123)"
+                        autoComplete="off"
+                      />
+                    )}
+                    {backendProvider === "pocketbase" && (
+                      <input
+                        value={backendUrl}
+                        onChange={(e) => setBackendUrl(e.target.value)}
+                        placeholder="PocketBase URL (e.g. https://pb.yourdomain.com)"
+                        autoComplete="off"
+                      />
+                    )}
+                    <input
+                      value={backendName}
+                      onChange={(e) => setBackendName(e.target.value)}
+                      placeholder="Display label (optional, e.g. Production DB)"
+                      autoComplete="off"
+                    />
+                    <Button type="submit" dark disabled={busy}>
+                      {busy ? "Connecting…" : `Save ${backendProvider} backend`}
+                    </Button>
+                  </form>
+                )}
+              </div>
+            </div>
+
+            <div className="modal-actions">
+              {hasGitHub && onGoConnections && (
+                <Button
+                  onClick={() => {
+                    close();
+                    onGoConnections();
+                  }}
+                >
+                  Choose repo &amp; run scans →
+                </Button>
+              )}
+              <Button dark onClick={close}>
+                {hasGitHub || hasBackend ? "Done" : "Finish with website only"}
+              </Button>
+            </div>
           </div>
         )}
       </div>

@@ -221,10 +221,23 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
     setSiteToVerify(null);
   };
 
+  const allCombinedFindings = (() => {
+    const map = new Map<string, FindingRow>();
+    for (const f of findings) map.set(f.id, f);
+    for (const f of platformFindings) {
+      if (!map.has(f.id)) map.set(f.id, f);
+    }
+    return [...map.values()];
+  })();
+
   const content = activeFinding ? (
     <ThreatDetail
       finding={activeFinding}
       site={activeSite}
+      sites={sites}
+      allFindings={allCombinedFindings}
+      connections={connectionsState.connections}
+      onOpenFinding={(id) => openFindingById(id)}
       back={() => go("Threats")}
       onStatus={changeFindingStatus}
       onRefresh={() => {
@@ -252,8 +265,9 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
       go={(p, tab) => go(p, tab)}
       openModal={() => openSiteModal()}
       sites={sites}
+      connections={connectionsState.connections}
       connectionCount={connectionsState.connections.length}
-      findings={findings}
+      findings={allCombinedFindings}
       scans={scans}
       scanCount={scanCount}
       onOpenFinding={(id) => openFindingById(id)}
@@ -262,8 +276,10 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
     <Sites
       openModal={() => openSiteModal()}
       onVerify={openSiteModal}
+      onOpenConnections={() => go("Integrations", "platforms")}
       sites={sites}
-      findings={findings}
+      connections={connectionsState.connections}
+      findings={allCombinedFindings}
       onScan={onScan}
       onChanged={refresh}
     />
@@ -377,8 +393,12 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
             onChanged={() => {
               void refresh();
               void keysState.reload();
+              void connectionsState.reload();
             }}
             onAddKey={keysState.add}
+            onAddConnection={connectionsState.add}
+            onGoConnections={() => go("Integrations", "platforms")}
+            connections={connectionsState.connections}
             initialSite={modal === "site" ? siteToVerify : null}
           />
         </Suspense>

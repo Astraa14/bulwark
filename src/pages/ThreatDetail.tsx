@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button, CodeCard, Dot } from "@/components/Ui";
 import { exposureWindowLabel, getContainmentPlaybook } from "@/lib/containmentPlaybook";
+import { findCorrelatedFindings } from "@/lib/correlation";
 import { buildFixPrompt } from "@/lib/fixPrompt";
 import {
   findingImpactSummary,
@@ -15,6 +16,7 @@ import {
   relTime,
   shortDate,
   triageFinding,
+  type ConnectionRow,
   type FindingRow,
   type FindingStatus,
   type SiteRow,
@@ -23,12 +25,20 @@ import {
 export function ThreatDetail({
   finding,
   site,
+  sites = [],
+  allFindings = [],
+  connections = [],
+  onOpenFinding,
   back,
   onStatus,
   onRefresh,
 }: {
   finding: FindingRow;
   site?: SiteRow;
+  sites?: SiteRow[];
+  allFindings?: FindingRow[];
+  connections?: ConnectionRow[];
+  onOpenFinding?: (id: string) => void;
   back: () => void;
   onStatus: (status: FindingStatus) => Promise<void>;
   onRefresh: () => void;
@@ -45,6 +55,7 @@ export function ThreatDetail({
   const targetLabel = site?.domain ?? finding.resource ?? "unknown target";
   const playbook = finding.status !== "resolved" ? getContainmentPlaybook(finding) : null;
   const exposureText = exposureWindowLabel(finding);
+  const correlated = findCorrelatedFindings(finding, allFindings, sites, connections);
 
   useEffect(() => {
     setExplanation(finding.explanation ?? "");
@@ -115,7 +126,9 @@ export function ThreatDetail({
   const copyFixPrompt = async () => {
     setError(null);
     try {
-      await navigator.clipboard.writeText(buildFixPrompt(finding, targetLabel, site?.stack));
+      await navigator.clipboard.writeText(
+        buildFixPrompt(finding, targetLabel, site?.stack, correlated),
+      );
       setPromptCopied(true);
       window.setTimeout(() => setPromptCopied(false), 2000);
     } catch {
@@ -190,6 +203,37 @@ export function ThreatDetail({
                 <li key={idx}>{step}</li>
               ))}
             </ol>
+          </section>
+        )}
+
+        {correlated.length > 0 && (
+          <section className="card meaning correlated-card">
+            <small>CONNECTED ACROSS YOUR STACK · {correlated.length} COMPANION FINDING{correlated.length === 1 ? "" : "S"}</small>
+            <h2>Confirmed across multiple layers</h2>
+            <p>
+              Bulwark linked this issue to companion findings across your website, repository, or
+              data backend. Copying the AI fix prompt below automatically includes all linked layers
+              so your coding assistant fixes them together.
+            </p>
+            <div className="correlated-list">
+              {correlated.map((item) => (
+                <button
+                  type="button"
+                  key={item.finding.id}
+                  className="correlated-item"
+                  onClick={() => onOpenFinding?.(item.finding.id)}
+                >
+                  <div>
+                    <span className="tag">{item.layerLabel}</span>
+                    <strong>{item.finding.title}</strong>
+                    <small>
+                      {item.targetLabel} · {item.relationship}
+                    </small>
+                  </div>
+                  <code>View →</code>
+                </button>
+              ))}
+            </div>
           </section>
         )}
 

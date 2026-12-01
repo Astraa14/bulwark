@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { StackCoverageBar } from "@/components/StackCoverageBar";
 import { Button, Dot, PageTitle } from "@/components/Ui";
 import { STACK_OPTIONS, healthKey, intervalLabel, siteHealth } from "@/lib/scanOutcomes";
 import {
@@ -9,6 +10,7 @@ import {
   relTime,
   setSiteStack,
   setSiteStatus,
+  type ConnectionRow,
   type FindingRow,
   type SiteRow,
   type SiteStack,
@@ -18,14 +20,18 @@ import {
 export function Sites({
   openModal,
   onVerify,
+  onOpenConnections,
   sites,
+  connections = [],
   findings,
   onScan,
   onChanged,
 }: {
   openModal: () => void;
   onVerify: (site: SiteRow) => void;
+  onOpenConnections?: () => void;
   sites: SiteRow[];
+  connections?: ConnectionRow[];
   findings: FindingRow[];
   onScan: (id: string) => Promise<void>;
   onChanged: () => void;
@@ -126,14 +132,26 @@ export function Sites({
   return (
     <>
       <PageTitle
-        title="Sites"
-        subtitle="Your projects, protected around the clock."
+        title="Sites & Stack"
+        subtitle="Connect your live domain alongside its GitHub repository and data backend."
         action={
-          sites.length > 0 ? (
-            <Button dark onClick={openModal}>+ Add site</Button>
-          ) : undefined
+          <div className="title-actions">
+            {onOpenConnections && (
+              <Button onClick={onOpenConnections}>Connect Repo / Backend</Button>
+            )}
+            <Button dark onClick={openModal}>+ Add project</Button>
+          </div>
         }
       />
+      {onOpenConnections && (
+        <StackCoverageBar
+          sites={sites}
+          connections={connections}
+          findings={findings}
+          onAddSite={openModal}
+          onOpenConnections={onOpenConnections}
+        />
+      )}
       {sites.length === 0 ? (
         <div className="card empty-state sites-empty-state">
           <div className="empty-icon">

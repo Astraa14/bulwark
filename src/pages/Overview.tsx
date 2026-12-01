@@ -1,3 +1,4 @@
+import { StackCoverageBar } from "@/components/StackCoverageBar";
 import { Button, Dot, PageTitle, Stat } from "@/components/Ui";
 import type { IntegrationTab, Page } from "@/lib/router";
 import {
@@ -9,12 +10,20 @@ import {
   sortFindingsByPriority,
   stackLabel,
 } from "@/lib/scanOutcomes";
-import { PLAN_SITE_LIMIT, relTime, type FindingRow, type ScanRow, type SiteRow } from "@/lib/workspace";
+import {
+  PLAN_SITE_LIMIT,
+  relTime,
+  type ConnectionRow,
+  type FindingRow,
+  type ScanRow,
+  type SiteRow,
+} from "@/lib/workspace";
 
 export function Overview({
   go,
   openModal,
   sites,
+  connections = [],
   connectionCount = 0,
   findings,
   scans,
@@ -24,6 +33,7 @@ export function Overview({
   go: (p: Page, tab?: IntegrationTab) => void;
   openModal: () => void;
   sites: SiteRow[];
+  connections?: ConnectionRow[];
   connectionCount?: number;
   findings: FindingRow[];
   scans: ScanRow[];
@@ -88,6 +98,19 @@ export function Overview({
       <PageTitle
         title="Overview"
         subtitle="A quieter way to keep your code safe."
+        action={
+          <div className="title-actions">
+            <Button onClick={() => go("Integrations", "platforms")}>Repo &amp; Backend</Button>
+            <Button dark onClick={openModal}>+ Add project</Button>
+          </div>
+        }
+      />
+      <StackCoverageBar
+        sites={sites}
+        connections={connections}
+        findings={findings}
+        onAddSite={openModal}
+        onOpenConnections={() => go("Integrations", "platforms")}
       />
       <section className={`briefing card ${briefingState}`}>
         <div className="eyebrow-row">

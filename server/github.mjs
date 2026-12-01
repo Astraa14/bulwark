@@ -883,6 +883,64 @@ export function scanVibeCodeFootguns(content, path, { owner, repo, commitSha }) 
     );
   }
 
+  // Convex public mutations/actions (`convex/*.ts`) without caller auth check.
+  if (
+    /^convex\/(?!_generated\/|schema\.[cm]?[jt]s$|http\.[cm]?[jt]s$|auth\.config\.[cm]?[jt]s$).+\.[cm]?[jt]sx?$/i.test(
+      path,
+    ) &&
+    /\bexport\s+const\s+[A-Za-z0-9_$]+\s*=\s*(?:mutation|action)\s*\(/.test(content) &&
+    !/\b(?:getUserIdentity|getAuthUserId|requireUser|requireAuth|assertAuth|checkAuth|auth\.getUser)\b/.test(
+      content,
+    )
+  ) {
+    out.push(
+      finding(
+        "convex_unauthenticated_mutation",
+        `Convex public mutation/action lacks caller auth check: ${path}`,
+        "high",
+        `\`${path}\` exports a public Convex \`mutation\` or \`action\` without calling \`ctx.auth.getUserIdentity()\` (or \`getAuthUserId\`). Any browser client knowing your public \`.convex.cloud\` URL can invoke exported public mutations directly unless caller identity is verified or \`internalMutation\` is used.`,
+        {
+          url: blobUrl(owner, repo, commitSha, path),
+          evidence: `Exported Convex mutation/action without auth check in ${path}`,
+          affected_resource: path,
+          confidence: "medium",
+          what_it_does_not_prove:
+            "Authentication may be enforced inside a custom `customMutation` wrapper imported from another file, or the mutation may intentionally accept anonymous input.",
+          remediation:
+            "Verify `const identity = await ctx.auth.getUserIdentity(); if (!identity) throw new Error('Unauthorized');`, or switch server-only functions to `internalMutation` / `internalAction`.",
+        },
+      ),
+    );
+  }
+
+  // Next.js / React `"use server"` actions performing destructive DB writes without auth.
+  if (
+    SERVER_ACTION_DIRECTIVE_RE.test(content) &&
+    /\b(?:prisma\.[A-Za-z0-9_$]+\.(?:delete|deleteMany|update|updateMany)|db\.delete\s*\(|db\.update\s*\()/.test(
+      content,
+    ) &&
+    !ROUTE_AUTH_OR_LIMIT_RE.test(content)
+  ) {
+    out.push(
+      finding(
+        "server_action_unauthenticated_mutation",
+        `Server Action mutates/deletes database rows without auth check: ${path}`,
+        "high",
+        `\`${path}\` declares \`"use server"\` and executes Prisma/Drizzle \`update\` or \`delete\` operations without verifying the caller's session. Exported Server Actions compile into public HTTP POST endpoints that any unauthenticated script can invoke directly.`,
+        {
+          url: blobUrl(owner, repo, commitSha, path),
+          evidence: `"use server" + DB update/delete without auth check in ${path}`,
+          affected_resource: path,
+          confidence: "medium",
+          what_it_does_not_prove:
+            "Session validation may live inside a shared data-access helper imported from another module.",
+          remediation:
+            "Verify the caller's session inside every Server Action (`const { data: { user } } = await supabase.auth.getUser()` or `const session = await auth()`) and scope `where` clauses to `user.id`.",
+        },
+      ),
+    );
+  }
+
   return out;
 }
 
@@ -1273,6 +1331,8 @@ export function fileScanPriority(rawPath) {
   if (
     lower.startsWith("supabase/migrations/") ||
     lower.startsWith("supabase/functions/") ||
+    lower.startsWith("convex/") ||
+    lower.startsWith("prisma/") ||
     lower.startsWith(".github/workflows/") ||
     base === "vercel.json" ||
     base === "netlify.toml" ||
