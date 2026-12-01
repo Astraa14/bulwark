@@ -272,7 +272,13 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
   ) : page === "Scans" ? (
     <Scans scans={scans} sites={sites} onChanged={refresh} />
   ) : page === "Reports" ? (
-    <Reports sites={sites} findings={findings} scans={scans} />
+    <Reports
+      sites={sites}
+      connections={connectionsState.connections}
+      findings={findings}
+      scans={scans}
+      onOpenFinding={(id) => openFindingById(id)}
+    />
   ) : page === "Integrations" ? (
     <Integrations
       activeTab={route.integrationTab}

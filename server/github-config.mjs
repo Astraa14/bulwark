@@ -376,6 +376,8 @@ export const TEXT_EXTENSIONS = new Set([
   ".svelte",
   ".vue",
   ".astro",
+  ".html",
+  ".htm",
   ".py",
   ".go",
   ".rs",

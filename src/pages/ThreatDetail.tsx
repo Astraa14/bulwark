@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, CodeCard, Dot } from "@/components/Ui";
+import { exposureWindowLabel, getContainmentPlaybook } from "@/lib/containmentPlaybook";
 import { buildFixPrompt } from "@/lib/fixPrompt";
 import {
   findingImpactSummary,
@@ -42,6 +43,8 @@ export function ThreatDetail({
   const [promptCopied, setPromptCopied] = useState(false);
 
   const targetLabel = site?.domain ?? finding.resource ?? "unknown target";
+  const playbook = finding.status !== "resolved" ? getContainmentPlaybook(finding) : null;
+  const exposureText = exposureWindowLabel(finding);
 
   useEffect(() => {
     setExplanation(finding.explanation ?? "");
@@ -148,7 +151,8 @@ export function ThreatDetail({
           {finding.platform && <span className="tag">{finding.platform}</span>}
           {site?.stack && <span className="tag">{stackLabel(site.stack)}</span>}
           <span>
-            First seen {shortDate(finding.first_seen_at)} · last seen {relTime(finding.last_seen_at)}
+            First seen {shortDate(finding.first_seen_at)} · last seen {relTime(finding.last_seen_at)} ·{" "}
+            {exposureText}
           </span>
         </div>
 
@@ -161,6 +165,32 @@ export function ThreatDetail({
           <p className="modal-error" role="alert">
             {error}
           </p>
+        )}
+
+        {playbook && (
+          <section className="card meaning containment-card">
+            <div className="containment-head">
+              <div>
+                <small>IMMEDIATE CONTAINMENT · {playbook.urgencyLabel.toUpperCase()}</small>
+                <h2>{playbook.headline}</h2>
+              </div>
+              {playbook.revokeUrl && playbook.providerLabel && (
+                <a
+                  className="button dark"
+                  href={playbook.revokeUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  {playbook.providerLabel}
+                </a>
+              )}
+            </div>
+            <ol className="containment-steps">
+              {playbook.steps.map((step, idx) => (
+                <li key={idx}>{step}</li>
+              ))}
+            </ol>
+          </section>
         )}
 
         <section className="card meaning">
@@ -358,6 +388,8 @@ export function ThreatDetail({
           <dd>{shortDate(finding.first_seen_at)}</dd>
           <dt>Last seen</dt>
           <dd>{shortDate(finding.last_seen_at)}</dd>
+          <dt>Exposure</dt>
+          <dd>{exposureText}</dd>
           <dt>Evidence</dt>
           <dd>{finding.evidence ?? "—"}</dd>
         </dl>

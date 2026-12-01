@@ -4054,3 +4054,187 @@ pre.explanation {
     gap: 10px;
   }
 }
+
+/* ---------------- SOC upgrades: containment, subdomain recon & OWASP reports */
+.containment-card {
+  border-color: var(--border-danger);
+  background: var(--surface-danger);
+}
+
+.containment-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.containment-head small {
+  color: var(--status-critical);
+  font-weight: 700;
+}
+
+.containment-steps {
+  margin: 12px 0 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-primary);
+}
+
+.recon-card,
+.compliance-section {
+  padding: 18px;
+  margin-bottom: 18px;
+}
+
+.recon-head,
+.section-head-inline {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  margin-bottom: 14px;
+}
+
+.recon-head small {
+  display: block;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.07em;
+  color: var(--text-subtle);
+  margin-bottom: 4px;
+}
+
+.recon-head h3,
+.section-head-inline h3 {
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+
+.recon-head p,
+.section-head-inline p {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.recon-list,
+.asset-list {
+  display: grid;
+  border-top: 1px solid var(--border);
+}
+
+.recon-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.recon-host {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.recon-target {
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  overflow-wrap: anywhere;
+}
+
+.compliance-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.compliance-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-subtle);
+}
+
+.compliance-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.compliance-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.compliance-card strong {
+  font-size: 13px;
+}
+
+.compliance-card p {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  flex: 1;
+}
+
+.compliance-card small {
+  font-size: 11px;
+  color: var(--text-subtle);
+}
+
+.asset-row {
+  display: grid;
+  grid-template-columns: 84px minmax(0, 1.4fr) 100px 84px minmax(0, 1.2fr);
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+}
+
+.asset-name {
+  overflow-wrap: anywhere;
+}
+
+.asset-open {
+  color: var(--status-critical);
+  font-size: 12px;
+}
+
+.asset-links,
+.muted-cell {
+  color: var(--text-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.empty-inline {
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+@media (max-width: 760px) {
+  .recon-row,
+  .asset-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+}

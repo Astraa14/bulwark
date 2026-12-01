@@ -677,6 +677,53 @@ function findTaintedUrlFetch(content) {
   return null;
 }
 
+const COMPROMISED_SCRIPT_HOST_RE =
+  /(?:^|\.)(?:polyfill\.io|polyfill\.dev|bootcss\.com|bootcdn\.net|staticfile\.org|staticfile\.net|googlesyndication\.eu|googletagmanager-analytics\.com|ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net)$/i;
+
+export function scanMarkupScriptSupplyChain(content, path, { owner, repo, commitSha }) {
+  const out = [];
+  if (!content || isTestFile(path)) return out;
+  if (!/\.(?:html?|tsx|jsx|astro|vue|svelte)$/i.test(path)) return out;
+
+  const seen = new Set();
+  for (const m of content.matchAll(/<script\b[^>]*\bsrc\s*=\s*["'](https?:\/\/[^"'\s>]+)["'][^>]*>/gi)) {
+    const rawUrl = m[1];
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      continue;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (!COMPROMISED_SCRIPT_HOST_RE.test(host)) continue;
+    if (seen.has(host)) continue;
+    seen.add(host);
+    const isTunnel = /\b(?:ngrok|trycloudflare|loca\.lt|serveo)\b/i.test(host);
+    out.push(
+      finding(
+        "compromised_script_source",
+        isTunnel
+          ? `Production markup loads script from ephemeral tunnel (${host}): ${path}`
+          : `Known-compromised supply-chain script domain (${host}): ${path}`,
+        "critical",
+        isTunnel
+          ? `\`${path}\` loads an external \`<script>\` from developer tunnel \`${host}\`. Once that tunnel disconnects, another user can claim or intercept the subdomain and execute arbitrary JavaScript in every visitor's browser.`
+          : `\`${path}\` loads an external \`<script>\` from \`${host}\`, an open-source Indicator of Compromise (IoC) domain linked to widespread supply-chain malware injection (such as the Polyfill.io / BootCDN incidents).`,
+        {
+          url: blobUrl(owner, repo, commitSha, path),
+          evidence: `<script src="${rawUrl.slice(0, 140)}"> in ${path}`,
+          affected_resource: `${path}:${host}`,
+          confidence: "high",
+          remediation: isTunnel
+            ? "Remove the developer tunnel script URL and bundle the script locally or serve it from your verified production origin."
+            : "Remove this `<script>` tag immediately; modern browsers natively support standard polyfills, or self-host pinned npm assets.",
+        },
+      ),
+    );
+  }
+  return out;
+}
+
 export function scanVibeCodeFootguns(content, path, { owner, repo, commitSha }) {
   const out = [];
   if (!content || isTestFile(path)) return out;
@@ -1441,6 +1488,11 @@ export async function scanGitHubRepo(
         commitSha: target.commitSha,
       }),
       ...scanVibeCodeFootguns(item.content, path, {
+        owner,
+        repo,
+        commitSha: target.commitSha,
+      }),
+      ...scanMarkupScriptSupplyChain(item.content, path, {
         owner,
         repo,
         commitSha: target.commitSha,

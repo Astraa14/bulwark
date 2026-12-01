@@ -21,7 +21,7 @@ import {
   listAlertDeliveries,
   sendWeeklyDigestForUser,
 } from "./alerts.mjs";
-import { fetchPageSample } from "./checks.mjs";
+import { discoverShadowSubdomains, fetchPageSample } from "./checks.mjs";
 import { addKey, deleteKey, listKeys, markKeyUsed, resolveKey } from "./keys.mjs";
 import {
   addConnection,
@@ -879,6 +879,33 @@ export function createApp({
 
       const out = await withScanSlot(() => scanSite(db, site, { manual: true }));
       res.json({ ok: true, ...out });
+    }),
+  );
+
+  app.post(
+    "/api/sites/discover-subdomains",
+    requireUser,
+    scanLimiter,
+    wrap(async (req, res) => {
+      const site = await ownedSite(req.user.id, req.body?.siteId);
+      if (!site) return res.status(404).json({ error: "Site not found" });
+      if (site.status !== "verified") {
+        return res.status(409).json({
+          error: "Verify ownership of this domain before running subdomain discovery.",
+        });
+      }
+
+      const { data: allSites } = await db
+        .from("sites")
+        .select("domain")
+        .eq("user_id", req.user.id);
+      const existingDomains = (allSites ?? []).map((row) => row.domain).filter(Boolean);
+
+      const discovery = await discoverShadowSubdomains(site.domain, {
+        existingDomains,
+        fetchImpl,
+      });
+      res.json({ ok: true, ...discovery });
     }),
   );
 

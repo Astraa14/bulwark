@@ -1,15 +1,36 @@
 import { useState } from "react";
 import { Button, Dot, PageTitle, Stat } from "@/components/Ui";
-import { downloadCsv, escapeHtml, intervalLabel, siteLabel } from "@/lib/scanOutcomes";
-import { shortDate, type FindingRow, type ScanRow, type SiteRow } from "@/lib/workspace";
+import {
+  buildCorrelatedAssetInventory,
+  buildOwaspControlMatrix,
+  computePostureGrade,
+  type ComplianceControlRow,
+  type PostureGrade,
+  type UnifiedAssetRow,
+} from "@/lib/compliance";
+import { exposureWindowLabel } from "@/lib/containmentPlaybook";
+import { downloadCsv, escapeHtml, siteLabel } from "@/lib/scanOutcomes";
+import {
+  shortDate,
+  type ConnectionRow,
+  type FindingRow,
+  type ScanRow,
+  type SiteRow,
+} from "@/lib/workspace";
 
 function printReport({
   sites,
+  posture,
+  controls,
+  assets,
   findings,
   scans,
   rangeLabel,
 }: {
   sites: SiteRow[];
+  posture: PostureGrade;
+  controls: ComplianceControlRow[];
+  assets: UnifiedAssetRow[];
   findings: FindingRow[];
   scans: ScanRow[];
   rangeLabel: string;
@@ -20,18 +41,37 @@ function printReport({
     return;
   }
 
-  const open = findings.filter((f) => f.status === "open").length;
-  const critical = findings.filter((f) => f.severity === "critical").length;
-  const high = findings.filter((f) => f.severity === "high").length;
+  const controlRows = controls
+    .map(
+      (c) => `<tr>
+        <td><strong>${escapeHtml(c.code)}</strong></td>
+        <td>${escapeHtml(c.title)}</td>
+        <td>${escapeHtml(c.status === "pass" ? "Pass" : c.status === "action_needed" ? `${c.openCount} open` : "Not scanned")}</td>
+        <td>${escapeHtml(c.coverageNote)}</td>
+      </tr>`,
+    )
+    .join("");
 
-  const rows = findings
+  const assetRows = assets
+    .map(
+      (a) => `<tr>
+        <td>${escapeHtml(a.kind.toUpperCase())}</td>
+        <td>${escapeHtml(a.name)}</td>
+        <td>${escapeHtml(a.statusLabel)}</td>
+        <td>${a.openFindings}</td>
+        <td>${escapeHtml(a.linkedTo.join(", ") || "—")}</td>
+      </tr>`,
+    )
+    .join("");
+
+  const findingRows = findings
     .map(
       (f) => `<tr>
         <td>${escapeHtml(f.title)}</td>
         <td>${escapeHtml(siteLabel(sites, f))}</td>
         <td>${escapeHtml(f.severity)}</td>
         <td>${escapeHtml(f.status)}</td>
-        <td>${escapeHtml(new Date(f.first_seen_at).toLocaleString())}</td>
+        <td>${escapeHtml(exposureWindowLabel(f))}</td>
       </tr>`,
     )
     .join("");
@@ -40,60 +80,56 @@ function printReport({
 <html>
 <head>
 <meta charset="utf-8" />
-<title>Bulwark security report</title>
+<title>Bulwark Security Posture &amp; OWASP Readiness Report</title>
 <style>
   * { box-sizing: border-box; }
-  body { font-family: Inter, -apple-system, Segoe UI, sans-serif; color: #171717; margin: 40px; font-size: 12px; }
-  h1 { font-size: 22px; margin: 0 0 4px; letter-spacing: -0.5px; }
+  body { font-family: Inter, -apple-system, Segoe UI, sans-serif; color: #171717; margin: 38px; font-size: 11.5px; }
+  h1 { font-size: 21px; margin: 0 0 4px; letter-spacing: -0.4px; }
   .muted { color: #737373; }
-  .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #ddd; padding-bottom: 16px; margin-bottom: 20px; }
-  .stats { display: flex; gap: 28px; margin: 18px 0 24px; }
+  .head { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 1px solid #ddd; padding-bottom: 14px; margin-bottom: 18px; }
+  .stats { display: flex; gap: 26px; margin: 14px 0 22px; }
   .stats div { display: flex; flex-direction: column; gap: 2px; }
-  .stats strong { font-size: 20px; }
-  .stats span { color: #737373; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; }
-  table { width: 100%; border-collapse: collapse; margin-top: 8px; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid #eee; font-size: 10.5px; vertical-align: top; }
-  th { color: #737373; font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; font-size: 9px; }
-  h2 { font-size: 13px; margin: 22px 0 4px; }
-  footer { margin-top: 28px; padding-top: 12px; border-top: 1px solid #ddd; color: #737373; font-size: 10px; }
-  @media print { body { margin: 18mm; } }
+  .stats strong { font-size: 19px; }
+  .stats span { color: #737373; font-size: 9.5px; text-transform: uppercase; letter-spacing: 0.06em; }
+  table { width: 100%; border-collapse: collapse; margin-top: 6px; margin-bottom: 18px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #eee; font-size: 10.5px; vertical-align: top; }
+  th { color: #737373; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; font-size: 9px; }
+  h2 { font-size: 13px; margin: 18px 0 4px; }
+  footer { margin-top: 24px; padding-top: 10px; border-top: 1px solid #ddd; color: #737373; font-size: 9.5px; }
+  @media print { body { margin: 16mm; } }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <h1>Bulwark security report</h1>
+      <h1>Security Posture &amp; OWASP Readiness Report</h1>
       <div class="muted">${escapeHtml(rangeLabel)} · generated ${escapeHtml(new Date().toLocaleString())}</div>
     </div>
     <strong>bulwark</strong>
   </div>
   <div class="stats">
-    <div><span>Sites</span><strong>${sites.length}</strong></div>
-    <div><span>Open findings</span><strong>${open}</strong></div>
-    <div><span>Critical</span><strong>${critical}</strong></div>
-    <div><span>High</span><strong>${high}</strong></div>
-    <div><span>Scans</span><strong>${scans.length}</strong></div>
+    <div><span>Posture grade</span><strong>${escapeHtml(posture.grade)}${posture.score !== null ? ` (${posture.score}/100)` : ""}</strong></div>
+    <div><span>Ship-blockers</span><strong>${posture.shipBlockers}</strong></div>
+    <div><span>Open findings</span><strong>${posture.openFindings}</strong></div>
+    <div><span>Monitored assets</span><strong>${assets.length}</strong></div>
+    <div><span>Scans recorded</span><strong>${scans.length}</strong></div>
   </div>
-  <h2>Findings</h2>
+  <h2>OWASP Top 10 &amp; Launch Readiness Controls</h2>
   <table>
-    <thead><tr><th>Finding</th><th>Site</th><th>Severity</th><th>Status</th><th>First seen</th></tr></thead>
-    <tbody>${rows || '<tr><td colspan="5">No findings in this period.</td></tr>'}</tbody>
+    <thead><tr><th>Control</th><th>Scope</th><th>Status</th><th>Verified via</th></tr></thead>
+    <tbody>${controlRows}</tbody>
   </table>
-  <h2>Sites</h2>
+  <h2>3-Layer Asset Inventory &amp; Cross-Layer Correlation</h2>
   <table>
-    <thead><tr><th>Domain</th><th>Status</th><th>Interval</th><th>Last scan</th></tr></thead>
-    <tbody>${sites
-      .map(
-        (s) => `<tr>
-          <td>${escapeHtml(s.domain)}</td>
-          <td>${escapeHtml(s.status)}</td>
-          <td>${escapeHtml(intervalLabel(s.scan_interval_minutes))}</td>
-          <td>${escapeHtml(s.last_scan_at ? new Date(s.last_scan_at).toLocaleString() : "never")}</td>
-        </tr>`,
-      )
-      .join("") || '<tr><td colspan="4">No sites.</td></tr>'}</tbody>
+    <thead><tr><th>Layer</th><th>Asset</th><th>State</th><th>Open</th><th>Correlated with</th></tr></thead>
+    <tbody>${assetRows || '<tr><td colspan="5">No assets configured yet.</td></tr>'}</tbody>
   </table>
-  <footer>Generated by Bulwark. Findings are based on automated checks and should be reviewed by a human.</footer>
+  <h2>Findings (${escapeHtml(rangeLabel)})</h2>
+  <table>
+    <thead><tr><th>Finding</th><th>Target</th><th>Severity</th><th>Status</th><th>Exposure</th></tr></thead>
+    <tbody>${findingRows || '<tr><td colspan="5">No findings in this period.</td></tr>'}</tbody>
+  </table>
+  <footer>Generated by Bulwark read-only external posture monitoring. Unscanned layers are explicitly marked "Not scanned" rather than assumed safe.</footer>
   <script>window.onload = function(){ setTimeout(function(){ window.print(); }, 250); };</script>
 </body>
 </html>`);
@@ -102,35 +138,54 @@ function printReport({
 
 export function Reports({
   sites,
+  connections = [],
   findings,
   scans,
+  onOpenFinding,
 }: {
   sites: SiteRow[];
+  connections?: ConnectionRow[];
   findings: FindingRow[];
   scans: ScanRow[];
+  onOpenFinding?: (id: string) => void;
 }) {
   const [days, setDays] = useState(30);
   const cutoff = Date.now() - days * 86_400_000;
   const inRange = findings.filter((f) => new Date(f.last_seen_at).getTime() >= cutoff);
-  const open = inRange.filter((f) => f.status === "open");
-  const critical = inRange.filter((f) => f.severity === "critical").length;
-  const high = inRange.filter((f) => f.severity === "high").length;
   const rangeLabel = `Last ${days} days`;
+
+  const posture = computePostureGrade({ sites, connections, findings, scans });
+  const controls = buildOwaspControlMatrix({ sites, connections, findings, scans });
+  const assets = buildCorrelatedAssetInventory({ sites, connections, findings, scans });
+  const passedControls = controls.filter((c) => c.status === "pass").length;
+  const scannedControls = controls.filter((c) => c.status !== "not_scanned").length;
 
   const exportCsv = () => {
     downloadCsv(
       `bulwark-report-${days}d-${new Date().toISOString().slice(0, 10)}.csv`,
-      ["Title", "Site", "Severity", "Status", "Check", "First seen", "Last seen", "URL", "Explanation"],
+      [
+        "Title",
+        "Target",
+        "Platform",
+        "Severity",
+        "Status",
+        "Check",
+        "Exposure",
+        "First seen",
+        "Last seen",
+        "URL",
+      ],
       inRange.map((f) => [
         f.title,
         siteLabel(sites, f),
+        f.platform ?? "website",
         f.severity,
         f.status,
         f.check_key,
+        exposureWindowLabel(f),
         f.first_seen_at,
         f.last_seen_at,
         f.url ?? "",
-        f.explanation ?? "",
       ]),
     );
   };
@@ -138,17 +193,33 @@ export function Reports({
   return (
     <>
       <PageTitle
-        title="Reports"
-        subtitle="A clean record you can hand to a client or a reviewer."
+        title="Reports & Governance"
+        subtitle="Client-ready posture grade, OWASP Top 10 control coverage, and 3-layer asset inventory."
         action={
           <div className="title-actions">
-            <Button onClick={exportCsv} download>Export CSV</Button>
-            <Button dark onClick={() => printReport({ sites, findings: inRange, scans, rangeLabel })}>
+            <Button onClick={exportCsv} download>
+              Export CSV
+            </Button>
+            <Button
+              dark
+              onClick={() =>
+                printReport({
+                  sites,
+                  posture,
+                  controls,
+                  assets,
+                  findings: inRange,
+                  scans,
+                  rangeLabel,
+                })
+              }
+            >
               Print / Save PDF
             </Button>
           </div>
         }
       />
+
       <div className="filters">
         <select value={days} onChange={(e) => setDays(Number(e.target.value))} aria-label="Range">
           <option value={7}>Last 7 days</option>
@@ -156,50 +227,149 @@ export function Reports({
           <option value={90}>Last 90 days</option>
         </select>
         <span>
-          {inRange.length} finding{inRange.length === 1 ? "" : "s"} in the selected range
+          {inRange.length} finding{inRange.length === 1 ? "" : "s"} in {rangeLabel.toLowerCase()} ·{" "}
+          {posture.resolvedCount} resolved all-time
         </span>
       </div>
+
       <section className="stats">
-        <Stat label="Sites in report" value={String(sites.length)} note={`${sites.filter((s) => s.status === "verified").length} actively scanning`} />
-        <Stat label="Open findings" value={String(open.length)} note={`${critical} critical · ${high} high`} />
-        <Stat label="Scans recorded" value={String(scans.length)} note={`Across ${sites.length} site(s)`} />
-        <Stat label="Period" value={`${days}d`} note={rangeLabel} />
+        <Stat
+          label="Posture grade"
+          value={posture.score !== null ? `${posture.grade} · ${posture.score}` : "—"}
+          note={posture.label}
+        />
+        <Stat
+          label="OWASP controls"
+          value={scannedControls > 0 ? `${passedControls}/${scannedControls} pass` : "0/8 scanned"}
+          note={`${8 - scannedControls} awaiting layer connection`}
+        />
+        <Stat
+          label="Ship-blockers"
+          value={String(posture.shipBlockers)}
+          note={`${posture.openFindings} total open finding(s)`}
+        />
+        <Stat
+          label="Monitored assets"
+          value={String(assets.length)}
+          note={`${sites.length} site(s) · ${connections.length} connection(s)`}
+        />
       </section>
+
+      <section className="card compliance-section">
+        <div className="section-head-inline">
+          <div>
+            <h3>OWASP Top 10 &amp; Launch Readiness Matrix</h3>
+            <p>
+              Honest control mapping across live websites, GitHub repositories, and Supabase
+              projects. Unconnected layers are marked <code>not scanned</code>, never assumed safe.
+            </p>
+          </div>
+        </div>
+        <div className="compliance-grid">
+          {controls.map((c) => {
+            const tone =
+              c.status === "pass"
+                ? "healthy"
+                : c.status === "action_needed"
+                  ? c.blockerCount > 0
+                    ? "critical"
+                    : "high"
+                  : "info";
+            const badgeText =
+              c.status === "pass"
+                ? "Pass"
+                : c.status === "action_needed"
+                  ? `${c.openCount} open${c.blockerCount > 0 ? ` · ${c.blockerCount} blocker` : ""}`
+                  : "Not scanned";
+            return (
+              <div className="compliance-card" key={c.id}>
+                <div className="compliance-card-top">
+                  <code>{c.code}</code>
+                  <span className="compliance-status">
+                    <Dot tone={tone} />
+                    {badgeText}
+                  </span>
+                </div>
+                <strong>{c.title}</strong>
+                <p>{c.description}</p>
+                <small>Coverage: {c.coverageNote}</small>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      <section className="card compliance-section">
+        <div className="section-head-inline">
+          <div>
+            <h3>3-Layer Asset Inventory &amp; Correlation</h3>
+            <p>Websites, GitHub repositories, and Supabase backends mapped across your workspace.</p>
+          </div>
+        </div>
+        {assets.length > 0 ? (
+          <div className="asset-list">
+            {assets.map((a) => (
+              <div className="asset-row" key={a.key}>
+                <span className="tag">{a.kind}</span>
+                <code className="asset-name">{a.name}</code>
+                <span className="muted-cell">{a.statusLabel}</span>
+                <span>
+                  {a.openFindings > 0 ? (
+                    <strong className="asset-open">{a.openFindings} open</strong>
+                  ) : (
+                    <span className="muted-cell">0 open</span>
+                  )}
+                </span>
+                <span className="asset-links">
+                  {a.linkedTo.length > 0 ? `↔ ${a.linkedTo.join(" · ")}` : "Standalone"}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="empty-inline">
+            Add a website or connect GitHub / Supabase to populate your asset inventory.
+          </p>
+        )}
+      </section>
+
       <div className="card data-table threat-table report-preview">
         <div className="threat-row table-head">
           <span>Finding</span>
-          <span>Site</span>
+          <span>Target</span>
           <span>Severity</span>
           <span>Status</span>
-          <span>First seen</span>
+          <span>Exposure</span>
           <span>Explained</span>
         </div>
-        {inRange.slice(0, 25).map((f) => (
-          <div className="threat-row" key={f.id}>
+        {inRange.slice(0, 35).map((f) => (
+          <div
+            className="threat-row"
+            key={f.id}
+            onClick={onOpenFinding ? () => onOpenFinding(f.id) : undefined}
+            style={onOpenFinding ? { cursor: "pointer" } : undefined}
+          >
             <strong>{f.title}</strong>
             <code>{siteLabel(sites, f)}</code>
             <span>
               <Dot tone={f.severity} />
               {f.severity}
             </span>
-            <span className={`tag status-tag status-${f.status}`}>{f.status}</span>
-            <code>{shortDate(f.first_seen_at)}</code>
+            <span className="cap">{f.status}</span>
+            <code>{exposureWindowLabel(f)}</code>
             <span>{f.explanation ? "Yes" : "—"}</span>
           </div>
         ))}
         {inRange.length === 0 && (
           <div className="threat-row empty-row">
-            <span>No findings in this period. Generate a scan to populate the report.</span>
+            <span>No findings recorded in the last {days} days.</span>
           </div>
         )}
         <div className="table-footer">
-          <span>Showing {Math.min(25, inRange.length)} of {inRange.length}</span>
-          <span>CSV and PDF include everything in range</span>
+          <span>Previewing up to 35 of {inRange.length}</span>
+          <span>Use Print / Save PDF for a shareable posture &amp; OWASP packet</span>
         </div>
       </div>
-      <p className="page-note">
-        The PDF opens a print-ready page in a new tab. Choose “Save as PDF” in the print dialog.
-      </p>
     </>
   );
 }

@@ -99,6 +99,14 @@ export function buildFixPrompt(
     lines.push(
       "3. Replace `exec` / `execSync` / `shell=True` with `execFile` or `spawn(binary, [arg1, arg2])` without a shell, and validate inputs against a strict allowlist.",
     );
+  } else if (finding.check_key === "compromised_script_source") {
+    lines.push(
+      "3. Remove the external `<script>` tag pointing to the compromised or tunnel domain immediately; modern browsers support standard APIs natively, or bundle verified npm packages locally.",
+    );
+  } else if (finding.check_key === "third_party_script_no_sri") {
+    lines.push(
+      '3. Pin an exact version URL and add `integrity="sha384-..." crossorigin="anonymous"` on the `<script>` tag, or install and bundle the library locally.',
+    );
   } else if (
     finding.check_key === "site_firebase_open_db" ||
     finding.check_key === "firestore_open_rules"

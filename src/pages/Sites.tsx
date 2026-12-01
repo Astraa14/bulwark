@@ -3,13 +3,16 @@ import { Button, Dot, PageTitle } from "@/components/Ui";
 import { STACK_OPTIONS, healthKey, intervalLabel, siteHealth } from "@/lib/scanOutcomes";
 import {
   PLAN_SITE_LIMIT,
+  createSite,
   deleteSite,
+  discoverSubdomains,
   relTime,
   setSiteStack,
   setSiteStatus,
   type FindingRow,
   type SiteRow,
   type SiteStack,
+  type SubdomainDiscoveryResult,
 } from "@/lib/workspace";
 
 export function Sites({
@@ -31,7 +34,9 @@ export function Sites({
   const [healthFilter, setHealthFilter] = useState("all");
   const [stackFilter, setStackFilter] = useState("all");
   const [busy, setBusy] = useState<string | null>(null);
-  const [busyAction, setBusyAction] = useState<"scan" | "work" | null>(null);
+  const [busyAction, setBusyAction] = useState<"scan" | "recon" | "work" | null>(null);
+  const [recon, setRecon] = useState<{ site: SiteRow; data: SubdomainDiscoveryResult } | null>(null);
+  const [addingHost, setAddingHost] = useState<string | null>(null);
   const filtered = sites.filter((site) => {
     const matchesSearch = site.domain.includes(search.trim().toLowerCase());
     const matchesHealth = healthFilter === "all" || healthKey(site, findings) === healthFilter;
@@ -56,7 +61,11 @@ export function Sites({
     { key: "paused", label: "Paused" },
   ];
 
-  const act = async (id: string, fn: () => Promise<unknown>, kind: "scan" | "work" = "work") => {
+  const act = async (
+    id: string,
+    fn: () => Promise<unknown>,
+    kind: "scan" | "recon" | "work" = "work",
+  ) => {
     setBusy(id);
     setBusyAction(kind);
     try {
@@ -67,6 +76,43 @@ export function Sites({
     } finally {
       setBusy(null);
       setBusyAction(null);
+    }
+  };
+
+  const runSubdomainRecon = async (site: SiteRow) => {
+    setBusy(site.id);
+    setBusyAction("recon");
+    try {
+      const data = await discoverSubdomains(site.id);
+      setRecon({ site, data });
+    } catch (err) {
+      window.alert((err as Error).message);
+    } finally {
+      setBusy(null);
+      setBusyAction(null);
+    }
+  };
+
+  const monitorSubdomain = async (hostname: string) => {
+    setAddingHost(hostname);
+    try {
+      await createSite(hostname);
+      setRecon((curr) =>
+        curr
+          ? {
+              ...curr,
+              data: {
+                ...curr.data,
+                subdomains: curr.data.subdomains.filter((s) => s.hostname !== hostname),
+              },
+            }
+          : null,
+      );
+      onChanged();
+    } catch (err) {
+      window.alert((err as Error).message);
+    } finally {
+      setAddingHost(null);
     }
   };
 
@@ -196,6 +242,16 @@ export function Sites({
                       </button>
                     )}
                     {s.status === "verified" && (
+                      <button
+                        type="button"
+                        disabled={busy === s.id}
+                        onClick={() => void runSubdomainRecon(s)}
+                        title="Discover unmonitored subdomains via Certificate Transparency and DNS"
+                      >
+                        {busy === s.id && busyAction === "recon" ? "Checking…" : "Subdomains"}
+                      </button>
+                    )}
+                    {s.status === "verified" && (
                       <button type="button" disabled={busy === s.id} onClick={() => act(s.id, () => setSiteStatus(s.id, "pause"))}>
                         Pause
                       </button>
@@ -227,6 +283,60 @@ export function Sites({
               <span>{filtered.length} shown</span>
             </div>
           </div>
+          {recon && (
+            <section className="card recon-card" aria-live="polite">
+              <div className="recon-head">
+                <div>
+                  <small>EXTERNAL ATTACK SURFACE · {recon.data.registrableDomain}</small>
+                  <h3>
+                    {recon.data.subdomains.length > 0
+                      ? `${recon.data.subdomains.length} unmonitored live subdomain${recon.data.subdomains.length === 1 ? "" : "s"} found`
+                      : `No unmonitored live subdomains found on ${recon.data.registrableDomain}`}
+                  </h3>
+                  <p>
+                    Checked {recon.data.candidatesChecked} candidate hostname
+                    {recon.data.candidatesChecked === 1 ? "" : "s"} via{" "}
+                    {recon.data.ctQueried
+                      ? "Certificate Transparency logs + common environment prefixes"
+                      : "common environment DNS prefixes"}
+                    .
+                  </p>
+                </div>
+                <Button onClick={() => setRecon(null)}>Dismiss</Button>
+              </div>
+              {recon.data.subdomains.length > 0 && (
+                <div className="recon-list">
+                  {recon.data.subdomains.map((sub) => (
+                    <div className="recon-row" key={sub.hostname}>
+                      <div className="recon-host">
+                        <code>{sub.hostname}</code>
+                        {sub.riskyEnvironment && (
+                          <span className="tag critical">Shadow / staging surface</span>
+                        )}
+                        <span className="tag">
+                          {sub.source === "ct_log" ? "CT log" : "DNS prefix"}
+                        </span>
+                      </div>
+                      <span className="recon-target">
+                        {sub.cnameTarget
+                          ? `CNAME → ${sub.cnameTarget}`
+                          : sub.aRecords.length > 0
+                            ? `A → ${sub.aRecords[0]}`
+                            : "Resolves"}
+                      </span>
+                      <Button
+                        dark
+                        disabled={addingHost !== null || sites.length >= PLAN_SITE_LIMIT}
+                        onClick={() => void monitorSubdomain(sub.hostname)}
+                      >
+                        {addingHost === sub.hostname ? "Adding…" : "+ Monitor"}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
           <section className="card activity">
             <h3>Monitoring schedule</h3>
             {sites.map((s) => (

@@ -138,6 +138,7 @@ const EXTRA_SHIP_BLOCKER_KEYS = new Set([
   "jwt_decode_without_verify",
   "sql_raw_interpolation",
   "command_injection_exec",
+  "compromised_script_source",
   "firestore_open_rules",
   "dns_dangling_cname",
   "supabase_anon_readable_table",
@@ -197,6 +198,12 @@ export function findingImpactSummary(finding: FindingRow): string {
   }
   if (key === "command_injection_exec") {
     return "Shell metacharacters in request input can execute arbitrary OS commands on your server.";
+  }
+  if (key === "compromised_script_source") {
+    return "A known-compromised or ephemeral third-party script host can execute arbitrary JavaScript in visitors' browsers.";
+  }
+  if (key === "third_party_script_no_sri") {
+    return "If the external CDN is compromised or serves a modified package, browsers will execute it without hash verification.";
   }
   if (key === "site_firebase_open_db" || key === "firestore_open_rules") {
     return "Unauthenticated visitors can read or overwrite documents in your live Firebase database.";
@@ -340,6 +347,7 @@ const WEBSITE_CHECK_LABELS: Record<string, string> = {
   csp_policy: "Content Security Policy",
   cookies: "Cookie security flags",
   mixed_content: "Mixed content",
+  script_supply_chain: "Third-party script integrity",
   directory_listing: "Directory listing",
   defacement: "Homepage integrity",
   exposed_files: "Exposed sensitive files",

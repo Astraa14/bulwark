@@ -8,11 +8,26 @@ const { createApp } = await import("./app.mjs");
 const { encrypt } = await import("./crypto.mjs");
 const { reclaimStuckPlatformJobs } = await import("./platform-scans.mjs");
 const { completedCheckGroups, resolvePartialScanFindings } = await import("./check-groups.mjs");
-const { checkUptime, runChecks, rdapBaseUrl, resetRdapBootstrapCache } = await import("./checks.mjs");
-const { fileScanPriority, scanGitHubRepo, scanVibeCodeFootguns } = await import("./github.mjs");
+const {
+  checkUptime,
+  discoverShadowSubdomains,
+  runChecks,
+  rdapBaseUrl,
+  resetRdapBootstrapCache,
+} = await import("./checks.mjs");
+const { fileScanPriority, scanGitHubRepo, scanMarkupScriptSupplyChain, scanVibeCodeFootguns } =
+  await import("./github.mjs");
 const { normalizeCheckResults, scanOutcomeSummary, isShipBlocker } = await import(
   "../src/lib/scanOutcomes.ts"
 );
+const { exposureWindowLabel, getContainmentPlaybook } = await import(
+  "../src/lib/containmentPlaybook.ts"
+);
+const {
+  buildCorrelatedAssetInventory,
+  buildOwaspControlMatrix,
+  computePostureGrade,
+} = await import("../src/lib/compliance.ts");
 const { createFakeDb } = await import("./test-support/fake-db.mjs");
 const { createGitHubFetch } = await import("./test-support/github-fixtures.mjs");
 
@@ -676,4 +691,203 @@ test("flags raw SQL interpolation, shell command injection, and open Firestore r
   assert.ok(keys.includes("firestore_open_rules"), "should detect open Firestore rules");
   assert.ok(keys.includes("sql_raw_interpolation"), "should detect interpolated raw SQL");
   assert.ok(keys.includes("command_injection_exec"), "should detect shell command injection");
+});
+
+// ---------------------------------------------------------------------------
+// SOC-inspired upgrades: Script IoCs/SRI, CT Subdomain Recon, Containment & GRC
+// ---------------------------------------------------------------------------
+
+test("detects compromised script hosts (polyfill.io / tunnels) and missing SRI without false positives on Stripe or SRI-pinned scripts", async () => {
+  const originalFetch = global.fetch;
+  const fakeLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  const validSri = `sha384-${"A".repeat(64)}`;
+
+  global.fetch = async (input) => {
+    const url = String(input);
+    if (url === "https://example.com/") {
+      return new Response(
+        [
+          "<!doctype html><html><head>",
+          '<script src="https://cdn.polyfill.io/v2/polyfill.min.js"></script>',
+          '<script src="https://unpkg.com/htmx.org@latest"></script>',
+          `<script src="https://cdn.jsdelivr.net/npm/alpinejs@3.14.0/dist/cdn.min.js" integrity="${validSri}" crossorigin="anonymous"></script>`,
+          '<script src="https://js.stripe.com/v3/"></script>',
+          "</head><body>ok</body></html>",
+        ].join(""),
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    return new Response(null, { status: 404 });
+  };
+
+  try {
+    const res = await runChecks("example.com", { lookup: fakeLookup });
+    const polyfill = res.findings.find((f) => f.check_key === "compromised_script_source");
+    assert.ok(polyfill, "should detect polyfill.io supply-chain IoC");
+    assert.equal(polyfill.severity, "critical");
+
+    const sriFindings = res.findings.filter((f) => f.check_key === "third_party_script_no_sri");
+    assert.equal(sriFindings.length, 1, "only unpkg @latest should be flagged; Stripe and SRI-pinned jsdelivr must pass");
+    assert.equal(sriFindings[0].severity, "medium");
+
+    const markupOut = scanMarkupScriptSupplyChain(
+      '<script src="https://test123.ngrok-free.app/dev.js"></script>',
+      "index.html",
+      CTX,
+    );
+    assert.equal(markupOut.length, 1);
+    assert.equal(markupOut[0].check_key, "compromised_script_source");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("Certificate Transparency subdomain discovery filters monitored domains and ranks shadow staging hosts first", async () => {
+  const fakeLookup = async () => [{ address: "93.184.216.34", family: 4 }];
+  const fakeFetch = async (input) => {
+    const url = String(input);
+    if (url.startsWith("https://crt.sh/")) {
+      return new Response(
+        JSON.stringify([
+          { name_value: "*.example.com\nstaging.example.com\ndead.example.com" },
+          { name_value: "app.example.com\ndocs.example.com" },
+        ]),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.startsWith("https://cloudflare-dns.com/dns-query")) {
+      const parsed = new URL(url);
+      const name = parsed.searchParams.get("name");
+      const type = parsed.searchParams.get("type");
+      if (name === "staging.example.com" && type === "CNAME") {
+        return new Response(
+          JSON.stringify({ Status: 0, Answer: [{ type: 5, data: "cname.vercel-dns.com." }] }),
+          { status: 200 },
+        );
+      }
+      if (name === "docs.example.com" && type === "A") {
+        return new Response(
+          JSON.stringify({ Status: 0, Answer: [{ type: 1, data: "93.184.216.34" }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({ Status: 3, Answer: [] }), { status: 200 });
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  };
+
+  const out = await discoverShadowSubdomains("example.com", {
+    existingDomains: ["app.example.com"],
+    fetchImpl: fakeFetch,
+    lookup: fakeLookup,
+  });
+
+  assert.equal(out.ctQueried, true);
+  assert.deepEqual(
+    out.subdomains.map((s) => s.hostname),
+    ["staging.example.com", "docs.example.com"],
+  );
+  assert.equal(out.subdomains[0].riskyEnvironment, true);
+  assert.equal(out.subdomains[0].cnameTarget, "cname.vercel-dns.com");
+});
+
+test("POST /api/sites/discover-subdomains refuses unverified sites", async () => {
+  const db = createFakeDb({
+    tables: {
+      sites: [{ id: SITE_ID, user_id: "user-a", domain: "example.com", status: "pending" }],
+    },
+  });
+  const app = createApp({ db, serveStatic: false, logger: { log() {}, error() {} } });
+  await withServer(app, async (base) => {
+    const res = await fetch(`${base}/api/sites/discover-subdomains`, {
+      method: "POST",
+      headers: { authorization: "Bearer token-a", "content-type": "application/json" },
+      body: JSON.stringify({ siteId: SITE_ID }),
+    });
+    assert.equal(res.status, 409);
+  });
+});
+
+test("1-minute containment playbooks provide direct rotation consoles and track exposure duration", () => {
+  const stripePlaybook = getContainmentPlaybook({
+    check_key: "history_secret_stripe",
+    severity: "critical",
+    status: "open",
+  });
+  assert.ok(stripePlaybook);
+  assert.equal(stripePlaybook.revokeUrl, "https://dashboard.stripe.com/apikeys");
+
+  assert.equal(
+    getContainmentPlaybook({ check_key: "header_referrer", severity: "low", status: "open" }),
+    null,
+  );
+
+  const label = exposureWindowLabel(
+    {
+      first_seen_at: "2026-12-01T00:00:00.000Z",
+      last_seen_at: "2026-12-01T02:30:00.000Z",
+      status: "open",
+    },
+    Date.parse("2026-12-01T02:30:00.000Z"),
+  );
+  assert.equal(label, "Open for 2h 30m");
+});
+
+test("OWASP compliance matrix and posture grading stay honest on unscanned layers and correlate 3-layer assets", () => {
+  const emptyGrade = computePostureGrade({ sites: [], connections: [], findings: [], scans: [] });
+  assert.equal(emptyGrade.grade, "—");
+  assert.equal(emptyGrade.score, null);
+
+  const sites = [
+    {
+      id: SITE_ID,
+      user_id: "user-a",
+      domain: "vibeapp.vercel.app",
+      status: "verified",
+      last_scan_at: "2026-12-01T01:00:00.000Z",
+    },
+  ];
+  const connections = [
+    {
+      id: "conn-sb",
+      type: "supabase",
+      projectRef: "projref12345",
+      projectName: "Vibe DB",
+      lastScanStatus: "completed",
+      lastCheckedAt: "2026-12-01T01:00:00.000Z",
+    },
+  ];
+  const findings = [
+    {
+      id: "f1",
+      site_id: SITE_ID,
+      check_key: "site_supabase_anon_exposure",
+      affected_resource: "supabase:projref12345:users",
+      severity: "critical",
+      status: "open",
+    },
+  ];
+  const scans = [
+    { id: "sc-web", site_id: SITE_ID, status: "completed" },
+    { id: "sc-gh", platform: "github", resource: "octo/vibeapp", status: "completed" },
+  ];
+
+  const posture = computePostureGrade({ sites, connections, findings, scans });
+  assert.notEqual(posture.grade, "A", "open ship-blocker must prevent an A grade");
+  assert.equal(posture.shipBlockers, 1);
+
+  const matrixWithoutGitHub = buildOwaspControlMatrix({
+    sites,
+    connections,
+    findings: [],
+    scans: [{ id: "sc-web", site_id: SITE_ID, status: "completed" }],
+  });
+  assert.equal(matrixWithoutGitHub.find((c) => c.id === "A06")?.status, "not_scanned");
+  assert.equal(matrixWithoutGitHub.find((c) => c.id === "A10")?.status, "not_scanned");
+  assert.equal(matrixWithoutGitHub.find((c) => c.id === "A01")?.status, "pass");
+
+  const assets = buildCorrelatedAssetInventory({ sites, connections, findings, scans });
+  const webAsset = assets.find((a) => a.kind === "website");
+  assert.ok(webAsset.linkedTo.some((l) => l.includes("projref12345 (connected)")));
+  assert.ok(webAsset.linkedTo.some((l) => l.includes("octo/vibeapp")));
 });

@@ -305,10 +305,31 @@ export function verifySite(siteId: string) {
   return apiPost<{ ok: boolean; method: string }>("/api/verify", { siteId });
 }
 
+export type DiscoveredSubdomain = {
+  hostname: string;
+  source: "ct_log" | "common_prefix";
+  riskyEnvironment: boolean;
+  cnameTarget: string | null;
+  aRecords: string[];
+};
+
+export type SubdomainDiscoveryResult = {
+  ok: boolean;
+  registrableDomain: string;
+  ctQueried: boolean;
+  ctError: string | null;
+  candidatesChecked: number;
+  subdomains: DiscoveredSubdomain[];
+};
+
 export function scanSiteNow(siteId: string) {
   return apiPost<{ ok: boolean; findings: number; newFindings: number; scanId: string }>("/api/scan", {
     siteId,
   });
+}
+
+export function discoverSubdomains(siteId: string) {
+  return apiPost<SubdomainDiscoveryResult>("/api/sites/discover-subdomains", { siteId });
 }
 
 export function acceptBaseline(siteId: string) {

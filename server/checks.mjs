@@ -905,6 +905,101 @@ function checkMixedContent(html, finalUrl) {
   ];
 }
 
+const COMPROMISED_SCRIPT_HOSTS_RE =
+  /(?:^|\.)(?:polyfill\.io|polyfill\.dev|bootcss\.com|bootcdn\.net|staticfile\.org|staticfile\.net|googlesyndication\.eu|googletagmanager-analytics\.com)$/i;
+const EPHEMERAL_TUNNEL_HOSTS_RE =
+  /(?:^|\.)(?:ngrok\.io|ngrok-free\.app|ngrok\.app|trycloudflare\.com|loca\.lt|serveo\.net)$/i;
+const STATIC_LIBRARY_CDN_HOSTS_RE =
+  /^(?:cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|code\.jquery\.com|esm\.sh|ga\.jspm\.io)$/i;
+
+function checkScriptSupplyChain(html, finalUrl, domain) {
+  if (!html) return [];
+  const out = [];
+  const pageRegistrable = registrableDomain(domain);
+  let pageHost = domain;
+  try {
+    pageHost = new URL(finalUrl).hostname.toLowerCase();
+  } catch {
+    // Keep normalized domain fallback.
+  }
+
+  for (const tagMatch of html.matchAll(/<script\b([^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*)>/gi)) {
+    const attrs = tagMatch[1] ?? "";
+    const rawSrc = tagMatch[2] ?? "";
+    let resolved;
+    try {
+      resolved = new URL(rawSrc, finalUrl);
+    } catch {
+      continue;
+    }
+    if (!/^https?:$/i.test(resolved.protocol)) continue;
+    const scriptHost = resolved.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (scriptHost === pageHost || registrableDomain(scriptHost) === pageRegistrable) continue;
+
+    const isCompromisedHost = COMPROMISED_SCRIPT_HOSTS_RE.test(scriptHost);
+    const isTunnelOrRawIp =
+      EPHEMERAL_TUNNEL_HOSTS_RE.test(scriptHost) ||
+      (!isIpOrLocal(domain) && isIP(scriptHost) !== 0);
+
+    if (isCompromisedHost || isTunnelOrRawIp) {
+      out.push(
+        finding(
+          "compromised_script_source",
+          isCompromisedHost
+            ? `Known-compromised third-party script host (${scriptHost})`
+            : `External script loaded from ephemeral tunnel or raw IP (${scriptHost})`,
+          "critical",
+          isCompromisedHost
+            ? `The page executes JavaScript from \`${scriptHost}\`, a Threat Intelligence Indicator of Compromise (IoC) domain involved in supply-chain malware injection across web apps. Any script from this host has full access to user sessions and DOM inputs.`
+            : `The page loads external JavaScript from \`${scriptHost}\` (an ephemeral developer tunnel or unverified IP literal). Attackers who claim an expired tunnel or intercept the IP gain full XSS execution on \`${domain}\`.`,
+          {
+            url: finalUrl,
+            evidence: `<script src="${resolved.toString().slice(0, 160)}">`,
+            affected_resource: `script:${scriptHost}`,
+            confidence: "high",
+            remediation:
+              "Remove the external `<script>` tag immediately and bundle verified dependencies locally (or serve them from your own origin).",
+          },
+        ),
+      );
+      continue;
+    }
+
+    if (STATIC_LIBRARY_CDN_HOSTS_RE.test(scriptHost)) {
+      const hasValidSri = /\bintegrity\s*=\s*["']sha(?:256|384|512)-[A-Za-z0-9+/=]{20,}["']/i.test(
+        attrs,
+      );
+      if (!hasValidSri) {
+        const isMutableLatest =
+          /@latest\b/i.test(resolved.pathname) ||
+          (scriptHost === "unpkg.com" && !/@\d/.test(resolved.pathname));
+        out.push(
+          finding(
+            "third_party_script_no_sri",
+            isMutableLatest
+              ? `Unpinned @latest CDN script without Subresource Integrity (${scriptHost})`
+              : `Third-party CDN script missing Subresource Integrity (${scriptHost})`,
+            isMutableLatest ? "medium" : "low",
+            isMutableLatest
+              ? `A \`<script>\` loads a mutable/unpinned URL from \`${scriptHost}\` with no \`integrity="sha384-…"\` hash. If the npm package or CDN is compromised, malicious code runs immediately in every visitor's browser.`
+              : `A \`<script>\` from \`${scriptHost}\` does not include a Subresource Integrity (\`integrity="sha384-…"\`) attribute, so browsers cannot verify that the CDN served the expected file bytes.`,
+            {
+              url: finalUrl,
+              evidence: resolved.toString().slice(0, 160),
+              affected_resource: `sri:${scriptHost}${resolved.pathname.slice(0, 80)}`,
+              confidence: "high",
+              remediation:
+                'Pin an exact version URL and add `integrity="sha384-..." crossorigin="anonymous"`, or bundle the package directly with Vite/Next.js.',
+            },
+          ),
+        );
+      }
+    }
+  }
+
+  return out;
+}
+
 function checkDirectoryListing(html) {
   if (!html) return [];
   if (/<title>\s*index of \//i.test(html)) {
@@ -2361,6 +2456,10 @@ export async function runChecks(
   findings.push(...mixedContentFindings);
   register("mixed_content", mixedContentFindings.length ? "finding" : "pass");
 
+  const supplyChainFindings = checkScriptSupplyChain(page.body, page.finalUrl, domain);
+  findings.push(...supplyChainFindings);
+  register("script_supply_chain", supplyChainFindings.length ? "finding" : "pass");
+
   const directoryFindings = checkDirectoryListing(page.body);
   findings.push(...directoryFindings);
   register("directory_listing", directoryFindings.length ? "finding" : "pass");
@@ -2434,6 +2533,160 @@ export async function runChecks(
     pageSample: defacement.sample,
     defacementSimilarity: defacement.similarity,
     durationMs: Date.now() - start,
+  };
+}
+
+const SHADOW_COMMON_PREFIXES = [
+  "staging",
+  "dev",
+  "api",
+  "admin",
+  "preview",
+  "beta",
+  "test",
+  "docs",
+];
+const RISKY_SUBDOMAIN_LABEL_RE =
+  /^(?:staging|stage|dev|test|testing|qa|preview|sandbox|admin|internal|old|v1|debug|beta)(?:[-.]|$)/i;
+
+/**
+ * External Attack Surface (EAS) recon for a verified domain: combines public
+ * Certificate Transparency (`crt.sh`) logs with common shadow-environment
+ * prefixes, then verifies which unmonitored subdomains actively resolve in DNS.
+ */
+export async function discoverShadowSubdomains(
+  rawDomain,
+  { existingDomains = [], fetchImpl = fetch, lookup: customLookup } = {},
+) {
+  const normalized = normalizeDomain(rawDomain);
+  if (!normalized || isIpOrLocal(normalized)) {
+    throw new Error("Subdomain discovery requires a public domain name.");
+  }
+  const registrable = registrableDomain(normalized);
+  const existing = new Set(
+    [normalized, registrable, ...existingDomains]
+      .map((d) => normalizeDomain(d))
+      .filter(Boolean),
+  );
+
+  const candidateSources = new Map();
+  const addCandidate = (rawHost, source) => {
+    const clean = String(rawHost ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/^\*\./, "")
+      .replace(/\.$/, "");
+    if (!clean || !clean.endsWith(`.${registrable}`)) return;
+    if (clean === registrable || existing.has(clean)) return;
+    if (!/^[a-z0-9](?:[a-z0-9.-]{0,240}[a-z0-9])?$/.test(clean)) return;
+    if (!candidateSources.has(clean)) {
+      candidateSources.set(clean, source);
+    }
+  };
+
+  let ctQueried = false;
+  let ctError = null;
+  const lookupOpt = customLookup ? { lookup: customLookup } : {};
+
+  const ctRes = await fetchWithTimeout(
+    `https://crt.sh/?q=${encodeURIComponent(`%.${registrable}`)}&output=json`,
+    {
+      timeout: 9000,
+      maxBytes: 1_500_000,
+      headers: { accept: "application/json" },
+      fetch: fetchImpl,
+      ...lookupOpt,
+    },
+  );
+  if (ctRes.error) {
+    ctError = ctRes.error;
+  } else if (ctRes.ok && ctRes.body) {
+    try {
+      const entries = JSON.parse(ctRes.body);
+      if (Array.isArray(entries)) {
+        ctQueried = true;
+        for (const entry of entries) {
+          const names = String(entry?.name_value ?? entry?.common_name ?? "").split(/\r?\n/);
+          for (const name of names) addCandidate(name, "ct_log");
+        }
+      }
+    } catch {
+      ctError = "Certificate Transparency response could not be parsed.";
+    }
+  } else if (ctRes.status !== null && ctRes.status !== 404) {
+    ctError = `crt.sh HTTP ${ctRes.status}`;
+  }
+
+  for (const prefix of SHADOW_COMMON_PREFIXES) {
+    addCandidate(`${prefix}.${registrable}`, "common_prefix");
+  }
+
+  const ranked = [...candidateSources.entries()]
+    .map(([hostname, source]) => ({
+      hostname,
+      source,
+      riskyEnvironment: RISKY_SUBDOMAIN_LABEL_RE.test(
+        hostname.slice(0, hostname.length - registrable.length - 1),
+      ),
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.riskyEnvironment) - Number(a.riskyEnvironment) ||
+        Number(a.source === "ct_log") - Number(b.source === "ct_log") ||
+        a.hostname.localeCompare(b.hostname),
+    )
+    .slice(0, 15);
+
+  const dohForHost = async (host, type) => {
+    const res = await fetchWithTimeout(
+      `https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(host)}&type=${type}`,
+      {
+        timeout: 6000,
+        headers: { accept: "application/dns-json" },
+        fetch: fetchImpl,
+        ...lookupOpt,
+      },
+    );
+    if (res.error || !res.ok || !res.body) return [];
+    try {
+      const json = JSON.parse(res.body);
+      return json?.Status === 0 && Array.isArray(json.Answer) ? json.Answer : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const verified = await Promise.all(
+    ranked.map(async (item) => {
+      const [aAns, cnameAns] = await Promise.all([
+        dohForHost(item.hostname, "A"),
+        dohForHost(item.hostname, "CNAME"),
+      ]);
+      const cnameTarget =
+        cnameAns
+          .filter((r) => r.type === 5 && typeof r.data === "string")
+          .map((r) => r.data.trim().toLowerCase().replace(/\.$/, ""))[0] ?? null;
+      const aRecords = aAns
+        .filter((r) => r.type === 1 && typeof r.data === "string")
+        .map((r) => r.data.trim())
+        .slice(0, 3);
+      if (!cnameTarget && aRecords.length === 0) return null;
+      return {
+        hostname: item.hostname,
+        source: item.source,
+        riskyEnvironment: item.riskyEnvironment,
+        cnameTarget,
+        aRecords,
+      };
+    }),
+  );
+
+  return {
+    registrableDomain: registrable,
+    ctQueried,
+    ctError,
+    candidatesChecked: ranked.length,
+    subdomains: verified.filter(Boolean),
   };
 }
 
