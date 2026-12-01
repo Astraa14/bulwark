@@ -6,7 +6,7 @@ import { buildPath, parseLocation, type IntegrationTab, type Page } from "@/lib/
 import { supabase } from "@/lib/supabase";
 import {
   listPlatformFindings,
-  scanSiteNow,
+  scanSiteStackNow,
   setFindingStatus,
   setWebhookSecret,
   useApiKeys,
@@ -146,7 +146,7 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
     parseLocation(window.location.pathname, window.location.search),
   );
   const [mobileNav, setMobileNav] = useState(false);
-  const [modal, setModal] = useState<"site" | "key" | null>(null);
+  const [modal, setModal] = useState<"site" | "site-links" | "key" | null>(null);
   const [siteToVerify, setSiteToVerify] = useState<SiteRow | null>(null);
 
   useEffect(() => {
@@ -192,9 +192,9 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
       : null) ?? null;
   const activeSite = sites.find((s) => s.id === activeFinding?.site_id);
 
-  const onScan = async (id: string) => {
-    await scanSiteNow(id);
-    await refresh();
+  const onScan = async (site: SiteRow) => {
+    await scanSiteStackNow(site, connectionsState.connections);
+    await Promise.all([refresh(), connectionsState.reload(), reloadPlatformFindings()]);
   };
 
   const changeFindingStatus = async (status: FindingStatus) => {
@@ -214,6 +214,11 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
   const openSiteModal = (site?: SiteRow) => {
     setSiteToVerify(site ?? null);
     setModal("site");
+  };
+
+  const openSiteLinksModal = (site: SiteRow) => {
+    setSiteToVerify(site);
+    setModal("site-links");
   };
 
   const closeModal = () => {
@@ -276,22 +281,31 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
     <Sites
       openModal={() => openSiteModal()}
       onVerify={openSiteModal}
-      onOpenConnections={() => go("Integrations", "platforms")}
+      onEditLinks={openSiteLinksModal}
       sites={sites}
       connections={connectionsState.connections}
       findings={allCombinedFindings}
       onScan={onScan}
-      onChanged={refresh}
+      onChanged={() => {
+        void refresh();
+        void connectionsState.reload();
+        void reloadPlatformFindings();
+      }}
     />
   ) : page === "Threats" ? (
-    <Threats onOpen={(f) => openFindingById(f.id)} findings={findings} sites={sites} />
+    <Threats
+      onOpen={(f) => openFindingById(f.id)}
+      findings={allCombinedFindings}
+      sites={sites}
+      connections={connectionsState.connections}
+    />
   ) : page === "Scans" ? (
     <Scans scans={scans} sites={sites} onChanged={refresh} />
   ) : page === "Reports" ? (
     <Reports
       sites={sites}
       connections={connectionsState.connections}
-      findings={findings}
+      findings={allCombinedFindings}
       scans={scans}
       onOpenFinding={(id) => openFindingById(id)}
     />
@@ -332,7 +346,7 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
     />
   ) : page === "AI Copilot" ? (
     <AiCopilot
-      findings={findings}
+      findings={allCombinedFindings}
       sites={sites}
       keys={keysState.keys}
       onOpen={(f) => openFindingById(f.id)}
@@ -367,7 +381,7 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
         setPage={go}
         open={mobileNav}
         close={() => setMobileNav(false)}
-        threatCount={findings.filter((f) => f.status === "open").length}
+        threatCount={allCombinedFindings.filter((f) => f.status === "open").length}
         siteCount={sites.length}
         monitoringState={monitoringState}
         monitoringLabel={monitoringLabel}
@@ -394,12 +408,12 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
               void refresh();
               void keysState.reload();
               void connectionsState.reload();
+              void reloadPlatformFindings();
             }}
             onAddKey={keysState.add}
             onAddConnection={connectionsState.add}
-            onGoConnections={() => go("Integrations", "platforms")}
             connections={connectionsState.connections}
-            initialSite={modal === "site" ? siteToVerify : null}
+            initialSite={modal === "site" || modal === "site-links" ? siteToVerify : null}
           />
         </Suspense>
       )}

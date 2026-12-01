@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiDelete, apiFetch, apiGet, apiPost, apiPut } from "./api";
+import {
+  resolveSiteLinkedAssets,
+  serializeSiteBindings,
+  type SiteBindings,
+} from "./siteBindings";
 import { supabase } from "./supabase";
 
 export type SiteStatus = "pending" | "verified" | "paused";
@@ -271,7 +276,10 @@ export function shortDate(iso: string | null) {
 /** Sites included in the free plan. */
 export const PLAN_SITE_LIMIT = 5;
 
-export async function createSite(domain: string): Promise<SiteRow> {
+export async function createSite(
+  domain: string,
+  bindings?: Omit<SiteBindings, "v">,
+): Promise<SiteRow> {
   if (!supabase) throw new Error("Supabase is not configured.");
   const clean = normalizeDomain(domain);
   if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(clean)) throw new Error("Enter a valid domain, e.g. example.com");
@@ -290,9 +298,10 @@ export async function createSite(domain: string): Promise<SiteRow> {
     );
   }
 
+  const displayName = bindings ? serializeSiteBindings(bindings) : null;
   const { data, error } = await supabase
     .from("sites")
-    .insert({ user_id: userData.user.id, domain: clean })
+    .insert({ user_id: userData.user.id, domain: clean, display_name: displayName })
     .select("*")
     .single();
 
@@ -301,6 +310,16 @@ export async function createSite(domain: string): Promise<SiteRow> {
     throw new Error(error.message);
   }
   return data as SiteRow;
+}
+
+export async function saveSiteBindings(siteId: string, bindings: Omit<SiteBindings, "v">) {
+  if (!supabase) throw new Error("Supabase is not configured.");
+  const displayName = serializeSiteBindings(bindings);
+  const { error } = await supabase
+    .from("sites")
+    .update({ display_name: displayName })
+    .eq("id", siteId);
+  if (error) throw new Error(error.message);
 }
 
 export function verifySite(siteId: string) {
@@ -407,6 +426,46 @@ export function sendTestDigest() {
 
 export function getCopilotBrief(useAi = true) {
   return apiPost<CopilotBriefResult>("/api/copilot/brief", { useAi });
+}
+
+export type GitHubRepoOption = {
+  full_name: string;
+  owner: string;
+  name: string;
+  private: boolean;
+};
+
+export function listGitHubRepos(connectionId: string): Promise<GitHubRepoOption[]> {
+  return apiGet<{ repos: GitHubRepoOption[] }>(
+    `/api/connections/github/${encodeURIComponent(connectionId)}/repos`,
+  ).then((res) => res.repos ?? []);
+}
+
+export async function scanLinkedLayers(site: SiteRow, connections: ConnectionRow[]) {
+  const { githubRepo, githubConnection, backendConnection } = resolveSiteLinkedAssets(
+    site,
+    connections,
+  );
+  const tasks: Promise<unknown>[] = [];
+  if (githubRepo && githubConnection) {
+    const [owner, repo] = githubRepo.split("/");
+    if (owner && repo) {
+      tasks.push(scanConnection(githubConnection.id, "github", { owner, repo }).catch(() => null));
+    }
+  }
+  if (backendConnection) {
+    tasks.push(scanConnection(backendConnection.id, "supabase").catch(() => null));
+  }
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+}
+
+export async function scanSiteStackNow(site: SiteRow, connections: ConnectionRow[]) {
+  await Promise.all([
+    site.status === "verified" ? scanSiteNow(site.id) : Promise.resolve(null),
+    scanLinkedLayers(site, connections),
+  ]);
 }
 
 export function listGitHubSchedules(connectionId: string) {

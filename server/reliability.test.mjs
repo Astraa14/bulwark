@@ -17,9 +17,16 @@ const {
 } = await import("./checks.mjs");
 const { fileScanPriority, scanGitHubRepo, scanMarkupScriptSupplyChain, scanVibeCodeFootguns } =
   await import("./github.mjs");
-const { normalizeCheckResults, scanOutcomeSummary, isShipBlocker } = await import(
+const { normalizeCheckResults, scanOutcomeSummary, isShipBlocker, siteHealth } = await import(
   "../src/lib/scanOutcomes.ts"
 );
+const {
+  findingBelongsToSite,
+  normalizeRepoFullName,
+  parseSiteBindings,
+  resolveSiteLinkedAssets,
+  serializeSiteBindings,
+} = await import("../src/lib/siteBindings.ts");
 const { exposureWindowLabel, getContainmentPlaybook } = await import(
   "../src/lib/containmentPlaybook.ts"
 );
@@ -1072,4 +1079,95 @@ test("correlates findings across Website, GitHub, and Backend into one stack-wid
     { id: "c1", type: "supabase", backendProvider: "supabase", projectRef: "proj1234567890" },
   ]);
   assert.equal(hintsAfter.length, 0);
+});
+
+test("per-website repo and database bindings link each site to its own repo and base and isolate unrelated apps", () => {
+  assert.equal(normalizeRepoFullName("https://github.com/Astraa14/bulwark.git"), "Astraa14/bulwark");
+  assert.deepEqual(parseSiteBindings({ display_name: "Plain Label" }), { v: 1 });
+  assert.equal(serializeSiteBindings({ githubRepo: null, backendConnectionId: null }), null);
+
+  const encodedA = serializeSiteBindings({
+    githubConnectionId: "gh-1",
+    githubRepo: "acme/shop-web",
+    backendConnectionId: "db-a",
+  });
+  const encodedB = serializeSiteBindings({
+    githubConnectionId: "gh-1",
+    githubRepo: "acme/blog-cms",
+    backendConnectionId: "db-b",
+  });
+
+  const siteA = { id: "site-a", domain: "getshop.io", status: "verified", display_name: encodedA };
+  const siteB = { id: "site-b", domain: "readblog.io", status: "verified", display_name: encodedB };
+  const connections = [
+    { id: "gh-1", type: "github", githubUsername: "acme" },
+    { id: "db-a", type: "supabase", backendProvider: "firebase", projectRef: "shop-fb-prod" },
+    { id: "db-b", type: "supabase", backendProvider: "convex", projectRef: "blog-cvx-99" },
+  ];
+
+  const resolvedA = resolveSiteLinkedAssets(siteA, connections);
+  assert.equal(resolvedA.githubRepo, "acme/shop-web");
+  assert.equal(resolvedA.backendLabel, "Firebase: shop-fb-prod");
+
+  const repoFindingA = {
+    id: "f-repo-a",
+    site_id: null,
+    platform: "github",
+    resource: "acme/shop-web",
+    check_key: "firestore_open_rules",
+    severity: "critical",
+    status: "open",
+  };
+  const dbFindingA = {
+    id: "f-db-a",
+    site_id: null,
+    platform: "supabase",
+    connection_id: "db-a",
+    resource: "firebase:shop-fb-prod",
+    check_key: "firebase_firestore_open_collection",
+    severity: "critical",
+    status: "open",
+  };
+  const dbFindingB = {
+    id: "f-db-b",
+    site_id: null,
+    platform: "supabase",
+    connection_id: "db-b",
+    resource: "convex:blog-cvx-99",
+    check_key: "firebase_firestore_open_collection",
+    severity: "critical",
+    status: "open",
+  };
+
+  assert.equal(findingBelongsToSite(repoFindingA, siteA, connections), true);
+  assert.equal(findingBelongsToSite(repoFindingA, siteB, connections), false);
+  assert.equal(findingBelongsToSite(dbFindingA, siteA, connections), true);
+  assert.equal(findingBelongsToSite(dbFindingA, siteB, connections), false);
+
+  assert.equal(siteHealth(siteA, [repoFindingA], connections).label, "At risk");
+  assert.equal(siteHealth(siteB, [repoFindingA], connections).label, "Healthy");
+
+  // Correlation links Site A's repo finding to Site A's Firebase finding, NOT Site B's unrelated backend!
+  const correlated = findCorrelatedFindings(
+    repoFindingA,
+    [repoFindingA, dbFindingA, dbFindingB],
+    [siteA, siteB],
+    connections,
+  );
+  assert.equal(correlated.length, 1);
+  assert.equal(correlated[0].finding.id, "f-db-a");
+  assert.match(correlated[0].relationship, /getshop\.io/);
+
+  // Asset inventory explicitly connects getshop.io <-> acme/shop-web & Firebase: shop-fb-prod
+  // even though getshop.io and shop-web do not share a slug.
+  const inventory = buildCorrelatedAssetInventory({
+    sites: [siteA, siteB],
+    connections,
+    findings: [repoFindingA, dbFindingA],
+    scans: [],
+  });
+  const shopAsset = inventory.find((a) => a.key === "site:site-a");
+  assert.ok(shopAsset.linkedTo.includes("GitHub: acme/shop-web"));
+  assert.ok(shopAsset.linkedTo.includes("Firebase: shop-fb-prod (connected)"));
+  assert.equal(shopAsset.openFindings, 2);
 });

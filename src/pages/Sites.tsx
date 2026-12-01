@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { StackCoverageBar } from "@/components/StackCoverageBar";
 import { Button, Dot, PageTitle } from "@/components/Ui";
 import { STACK_OPTIONS, healthKey, intervalLabel, siteHealth } from "@/lib/scanOutcomes";
+import { findingBelongsToSite, resolveSiteLinkedAssets } from "@/lib/siteBindings";
 import {
   PLAN_SITE_LIMIT,
   createSite,
@@ -20,7 +20,7 @@ import {
 export function Sites({
   openModal,
   onVerify,
-  onOpenConnections,
+  onEditLinks,
   sites,
   connections = [],
   findings,
@@ -29,11 +29,11 @@ export function Sites({
 }: {
   openModal: () => void;
   onVerify: (site: SiteRow) => void;
-  onOpenConnections?: () => void;
+  onEditLinks: (site: SiteRow) => void;
   sites: SiteRow[];
   connections?: ConnectionRow[];
   findings: FindingRow[];
-  onScan: (id: string) => Promise<void>;
+  onScan: (site: SiteRow) => Promise<void>;
   onChanged: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -43,9 +43,13 @@ export function Sites({
   const [busyAction, setBusyAction] = useState<"scan" | "recon" | "work" | null>(null);
   const [recon, setRecon] = useState<{ site: SiteRow; data: SubdomainDiscoveryResult } | null>(null);
   const [addingHost, setAddingHost] = useState<string | null>(null);
+
   const filtered = sites.filter((site) => {
-    const matchesSearch = site.domain.includes(search.trim().toLowerCase());
-    const matchesHealth = healthFilter === "all" || healthKey(site, findings) === healthFilter;
+    const { githubRepo, backendLabel } = resolveSiteLinkedAssets(site, connections);
+    const haystack = `${site.domain} ${githubRepo ?? ""} ${backendLabel ?? ""}`.toLowerCase();
+    const matchesSearch = haystack.includes(search.trim().toLowerCase());
+    const matchesHealth =
+      healthFilter === "all" || healthKey(site, findings, connections) === healthFilter;
     const matchesStack =
       stackFilter === "all" ||
       (stackFilter === "unset" ? !site.stack : site.stack === stackFilter);
@@ -53,7 +57,7 @@ export function Sites({
   });
 
   const healthCounts = sites.reduce<Record<string, number>>((totals, site) => {
-    const key = healthKey(site, findings);
+    const key = healthKey(site, findings, connections);
     totals[key] = (totals[key] ?? 0) + 1;
     return totals;
   }, {});
@@ -132,26 +136,10 @@ export function Sites({
   return (
     <>
       <PageTitle
-        title="Sites & Stack"
-        subtitle="Connect your live domain alongside its GitHub repository and data backend."
-        action={
-          <div className="title-actions">
-            {onOpenConnections && (
-              <Button onClick={onOpenConnections}>Connect Repo / Backend</Button>
-            )}
-            <Button dark onClick={openModal}>+ Add project</Button>
-          </div>
-        }
+        title="Sites"
+        subtitle="Add your website and connect its own repository and database so they are scanned together."
+        action={<Button dark onClick={openModal}>+ Add website</Button>}
       />
-      {onOpenConnections && (
-        <StackCoverageBar
-          sites={sites}
-          connections={connections}
-          findings={findings}
-          onAddSite={openModal}
-          onOpenConnections={onOpenConnections}
-        />
-      )}
       {sites.length === 0 ? (
         <div className="card empty-state sites-empty-state">
           <div className="empty-icon">
@@ -159,9 +147,12 @@ export function Sites({
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             </svg>
           </div>
-          <h2>Protect your first site</h2>
-          <p>Add a domain you control, verify ownership with a DNS record or meta tag, and Bulwark will begin monitoring it.</p>
-          <Button dark onClick={openModal}>+ Add your first site</Button>
+          <h2>Protect your first website</h2>
+          <p>
+            Add a domain you control, attach its GitHub repository and database (optional), and
+            Bulwark will monitor all three together.
+          </p>
+          <Button dark onClick={openModal}>+ Add your first website</Button>
           <span className="empty-state-note">Only domains you own or are authorized to manage can be monitored.</span>
         </div>
       ) : (
@@ -184,8 +175,8 @@ export function Sites({
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search domains..."
-              aria-label="Search domains"
+              placeholder="Search websites, repos, or databases..."
+              aria-label="Search websites"
             />
             <select className="filter-select" value={healthFilter} onChange={(e) => setHealthFilter(e.target.value)} aria-label="Filter sites by health">
               <option value="all">Health: all</option>
@@ -212,7 +203,7 @@ export function Sites({
           </div>
           <div className="card data-table sites-table">
             <div className="site-row table-head">
-              <span>Domain</span>
+              <span>Website &amp; linked stack</span>
               <span>Health</span>
               <span>Last scan</span>
               <span>Threats</span>
@@ -220,16 +211,57 @@ export function Sites({
               <span>Actions</span>
             </div>
             {filtered.map((s) => {
-              const health = siteHealth(s, findings);
+              const health = siteHealth(s, findings, connections);
+              const { githubRepo, backendLabel } = resolveSiteLinkedAssets(s, connections);
+              const openCount = findings.filter(
+                (f) => f.status === "open" && findingBelongsToSite(f, s, connections),
+              ).length;
               return (
                 <div className="site-row" key={s.id}>
-                  <code className="table-domain" title={s.domain}>{s.domain}</code>
+                  <div className="site-domain-cell">
+                    <code className="table-domain" title={s.domain}>{s.domain}</code>
+                    <div className="site-linked-pills">
+                      {githubRepo ? (
+                        <button
+                          type="button"
+                          className="site-link-pill linked"
+                          onClick={() => onEditLinks(s)}
+                          title={`Linked GitHub repository: ${githubRepo} (click to edit)`}
+                        >
+                          Repo: {githubRepo}
+                        </button>
+                      ) : null}
+                      {backendLabel ? (
+                        <button
+                          type="button"
+                          className="site-link-pill linked"
+                          onClick={() => onEditLinks(s)}
+                          title={`Linked database: ${backendLabel} (click to edit)`}
+                        >
+                          {backendLabel}
+                        </button>
+                      ) : null}
+                      {(!githubRepo || !backendLabel) && (
+                        <button
+                          type="button"
+                          className="site-link-pill add"
+                          onClick={() => onEditLinks(s)}
+                        >
+                          {!githubRepo && !backendLabel
+                            ? "+ Connect repo & base"
+                            : !githubRepo
+                              ? "+ Repo"
+                              : "+ Base"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <span>
                     <Dot tone={health.tone} />
                     {health.label}
                   </span>
                   <code>{relTime(s.last_scan_at)}</code>
-                  <span>{findings.filter((f) => f.site_id === s.id && f.status === "open").length}</span>
+                  <span>{openCount}</span>
                   <span>
                     <select
                       className="status-select stack-select"
@@ -254,7 +286,8 @@ export function Sites({
                       <button
                         type="button"
                         disabled={busy === s.id}
-                        onClick={() => void act(s.id, () => onScan(s.id), "scan")}
+                        onClick={() => void act(s.id, () => onScan(s), "scan")}
+                        title="Scan this website alongside its linked repo and database"
                       >
                         {busy === s.id && busyAction === "scan" ? "Scanning…" : "Scan"}
                       </button>
@@ -376,7 +409,7 @@ export function Sites({
         </>
       )}
       <p className="page-note">
-        Tagging a site's stack tailors AI explanations and copied AI-editor fix prompts to your framework.
+        Clicking Scan on a website checks its live domain alongside its linked repository and database.
       </p>
     </>
   );

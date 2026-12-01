@@ -1,4 +1,9 @@
 import { isShipBlocker } from "./scanOutcomes.ts";
+import {
+  findingBelongsToSite,
+  formatBackendBadge,
+  resolveSiteLinkedAssets,
+} from "./siteBindings.ts";
 import type { ConnectionRow, FindingRow, ScanRow, Severity, SiteRow } from "./workspace.ts";
 
 export type PostureGrade = {
@@ -422,7 +427,7 @@ export function buildCorrelatedAssetInventory({
       .map((c) => String(c.projectRef).toLowerCase()),
   );
 
-  // Collect distinct GitHub repo resources seen in scans or findings.
+  // Collect distinct GitHub repo resources seen in scans, findings, or site bindings.
   const githubRepoNames = new Set<string>();
   for (const s of scans) {
     if (s.platform === "github" && s.resource) githubRepoNames.add(s.resource);
@@ -430,12 +435,20 @@ export function buildCorrelatedAssetInventory({
   for (const f of findings) {
     if (f.platform === "github" && f.resource) githubRepoNames.add(f.resource);
   }
+  for (const site of sites) {
+    const { githubRepo } = resolveSiteLinkedAssets(site, connections);
+    if (githubRepo) githubRepoNames.add(githubRepo);
+  }
 
   const assets: UnifiedAssetRow[] = [];
 
   for (const site of sites) {
-    const siteFindings = open.filter((f) => f.site_id === site.id);
+    const siteFindings = open.filter((f) => findingBelongsToSite(f, site, connections));
     const linked = new Set<string>();
+    const { githubRepo, backendConnection } = resolveSiteLinkedAssets(site, connections);
+
+    if (githubRepo) linked.add(`GitHub: ${githubRepo}`);
+    if (backendConnection) linked.add(`${formatBackendBadge(backendConnection)} (connected)`);
 
     // Link website -> Supabase project discovered in its live JS bundle.
     for (const f of findings) {
@@ -443,15 +456,18 @@ export function buildCorrelatedAssetInventory({
       const m = String(f.affected_resource ?? "").match(/^supabase:([a-z0-9]+):/i);
       if (m) {
         const ref = m[1].toLowerCase();
+        if (backendConnection?.projectRef?.toLowerCase() === ref) continue;
         linked.add(supabaseRefs.has(ref) ? `Supabase: ${ref} (connected)` : `Supabase: ${ref}`);
       }
     }
 
-    // Link website -> GitHub repo sharing project slug.
-    const siteSlug = slugToken(site.domain);
-    if (siteSlug.length >= 4) {
-      for (const repo of githubRepoNames) {
-        if (slugToken(repo) === siteSlug) linked.add(`GitHub: ${repo}`);
+    // Fallback: link website -> GitHub repo sharing project slug when not explicitly bound.
+    if (!githubRepo) {
+      const siteSlug = slugToken(site.domain);
+      if (siteSlug.length >= 4) {
+        for (const repo of githubRepoNames) {
+          if (slugToken(repo) === siteSlug) linked.add(`GitHub: ${repo}`);
+        }
       }
     }
 
@@ -470,25 +486,33 @@ export function buildCorrelatedAssetInventory({
     const repoOpen = open.filter((f) => f.platform === "github" && f.resource === repo);
     const repoScans = scans.filter((s) => s.platform === "github" && s.resource === repo);
     const latestScan = repoScans[0] ?? null;
-    const linked: string[] = [];
-    const repoSlug = slugToken(repo);
-    if (repoSlug.length >= 4) {
-      for (const site of sites) {
-        if (slugToken(site.domain) === repoSlug) linked.push(`Website: ${site.domain}`);
+    const linked = new Set<string>();
+    for (const site of sites) {
+      const { githubRepo } = resolveSiteLinkedAssets(site, connections);
+      if (githubRepo && githubRepo.toLowerCase() === repo.toLowerCase()) {
+        linked.add(`Website: ${site.domain}`);
+      }
+    }
+    if (linked.size === 0) {
+      const repoSlug = slugToken(repo);
+      if (repoSlug.length >= 4) {
+        for (const site of sites) {
+          if (slugToken(site.domain) === repoSlug) linked.add(`Website: ${site.domain}`);
+        }
       }
     }
     assets.push({
       key: `github:${repo}`,
       kind: "github",
       name: repo,
-      statusLabel: latestScan?.status ?? "scanned",
+      statusLabel: latestScan?.status ?? "linked",
       lastCheckedAt: latestScan?.finished_at ?? latestScan?.started_at ?? null,
       openFindings: repoOpen.length,
-      linkedTo: linked,
+      linkedTo: [...linked],
     });
   }
 
-  // Include GitHub connections that have not scanned a specific repo yet.
+  // Include GitHub connections that have not scanned or linked a specific repo yet.
   for (const conn of connections) {
     if (conn.type === "github" && githubRepoNames.size === 0) {
       assets.push({
@@ -509,8 +533,13 @@ export function buildCorrelatedAssetInventory({
           f.platform === "supabase" &&
           (f.resource === ref || f.resource === `${provider}:${ref}` || f.connection_id === conn.id),
       );
-      const linked: string[] = [];
+      const linked = new Set<string>();
       for (const site of sites) {
+        const { backendConnection } = resolveSiteLinkedAssets(site, connections);
+        if (backendConnection?.id === conn.id) {
+          linked.add(`Website: ${site.domain}`);
+          continue;
+        }
         const bundledOnSite = findings.some((f) => {
           if (f.site_id !== site.id) return false;
           const ar = String(f.affected_resource ?? "").toLowerCase();
@@ -520,7 +549,7 @@ export function buildCorrelatedAssetInventory({
             ar.includes(ref)
           );
         });
-        if (bundledOnSite) linked.push(`Website: ${site.domain}`);
+        if (bundledOnSite) linked.add(`Website: ${site.domain}`);
       }
       assets.push({
         key: `${provider}:${conn.id}`,
@@ -531,7 +560,7 @@ export function buildCorrelatedAssetInventory({
         statusLabel: conn.lastScanStatus ?? "connected",
         lastCheckedAt: conn.lastCheckedAt,
         openFindings: sbOpen.length,
-        linkedTo: linked,
+        linkedTo: [...linked],
       });
     }
   }

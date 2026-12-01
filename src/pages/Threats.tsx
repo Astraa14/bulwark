@@ -9,16 +9,19 @@ import {
   siteLabel,
   sortFindingsByPriority,
 } from "@/lib/scanOutcomes";
-import { relTime, shortDate, type FindingRow, type SiteRow } from "@/lib/workspace";
+import { findingBelongsToSite } from "@/lib/siteBindings";
+import { relTime, shortDate, type ConnectionRow, type FindingRow, type SiteRow } from "@/lib/workspace";
 
 export function Threats({
   onOpen,
   findings,
   sites,
+  connections = [],
 }: {
   onOpen: (finding: FindingRow) => void;
   findings: FindingRow[];
   sites: SiteRow[];
+  connections?: ConnectionRow[];
 }) {
   const [tab, setTab] = useState("All threats");
   const [query, setQuery] = useState("");
@@ -50,19 +53,18 @@ export function Threats({
           if (sourceFilter === "kind:website" && findingSourceKind(f) !== "website") return false;
           if (sourceFilter === "kind:github" && findingSourceKind(f) !== "github") return false;
           if (sourceFilter === "kind:supabase" && findingSourceKind(f) !== "supabase") return false;
-          if (
-            sourceFilter !== "all" &&
-            !sourceFilter.startsWith("kind:") &&
-            f.site_id !== sourceFilter
-          ) {
-            return false;
+          if (sourceFilter !== "all" && !sourceFilter.startsWith("kind:")) {
+            const targetSite = sites.find((s) => s.id === sourceFilter);
+            if (!targetSite || !findingBelongsToSite(f, targetSite, connections)) {
+              return false;
+            }
           }
           const site = siteLabel(sites, f);
           const haystack = `${f.title} ${f.check_key} ${site}`.toLowerCase();
           return haystack.includes(query.toLowerCase());
         }),
       ),
-    [findings, sites, tab, tierFilter, severity, sourceFilter, query],
+    [findings, sites, connections, tab, tierFilter, severity, sourceFilter, query],
   );
 
   const exportCsv = () => {
@@ -160,7 +162,7 @@ export function Threats({
           <option value="all">Source: all</option>
           <option value="kind:website">All websites</option>
           <option value="kind:github">GitHub repositories</option>
-          <option value="kind:supabase">Supabase projects</option>
+          <option value="kind:supabase">Databases / Backends</option>
           {sites.map((s) => (
             <option value={s.id} key={s.id}>
               Site: {s.domain}

@@ -1,4 +1,6 @@
+import { findingBelongsToSite } from "./siteBindings.ts";
 import type {
+  ConnectionRow,
   FindingRow,
   ScanCheckResult,
   ScanRow,
@@ -282,17 +284,27 @@ export function sortFindingsByPriority(items: FindingRow[]): FindingRow[] {
   });
 }
 
-export function healthKey(site: SiteRow, findings: FindingRow[]) {
+export function healthKey(
+  site: SiteRow,
+  findings: FindingRow[],
+  connections: ConnectionRow[] = [],
+) {
   if (site.status === "pending") return "pending";
   if (site.status === "paused") return "paused";
-  const open = findings.filter((f) => f.site_id === site.id && f.status === "open");
+  const open = findings.filter(
+    (f) => f.status === "open" && findingBelongsToSite(f, site, connections),
+  );
   if (open.some((f) => f.severity === "critical" || f.severity === "high")) return "at-risk";
   if (open.length) return "attention";
   return "healthy";
 }
 
-export function siteHealth(site: SiteRow, findings: FindingRow[]) {
-  const key = healthKey(site, findings);
+export function siteHealth(
+  site: SiteRow,
+  findings: FindingRow[],
+  connections: ConnectionRow[] = [],
+) {
+  const key = healthKey(site, findings, connections);
   if (key === "pending") return { label: "Awaiting verification", tone: "medium" };
   if (key === "paused") return { label: "Paused", tone: "low" };
   if (key === "at-risk") return { label: "At risk", tone: "critical" };

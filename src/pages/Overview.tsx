@@ -1,4 +1,3 @@
-import { StackCoverageBar } from "@/components/StackCoverageBar";
 import { Button, Dot, PageTitle, Stat } from "@/components/Ui";
 import type { IntegrationTab, Page } from "@/lib/router";
 import {
@@ -10,6 +9,7 @@ import {
   sortFindingsByPriority,
   stackLabel,
 } from "@/lib/scanOutcomes";
+import { findingBelongsToSite, resolveSiteLinkedAssets } from "@/lib/siteBindings";
 import {
   PLAN_SITE_LIMIT,
   relTime,
@@ -98,19 +98,7 @@ export function Overview({
       <PageTitle
         title="Overview"
         subtitle="A quieter way to keep your code safe."
-        action={
-          <div className="title-actions">
-            <Button onClick={() => go("Integrations", "platforms")}>Repo &amp; Backend</Button>
-            <Button dark onClick={openModal}>+ Add project</Button>
-          </div>
-        }
-      />
-      <StackCoverageBar
-        sites={sites}
-        connections={connections}
-        findings={findings}
-        onAddSite={openModal}
-        onOpenConnections={() => go("Integrations", "platforms")}
+        action={<Button dark onClick={openModal}>+ Add website</Button>}
       />
       <section className={`briefing card ${briefingState}`}>
         <div className="eyebrow-row">
@@ -139,7 +127,7 @@ export function Overview({
                 : isSetupRequired
                   ? pendingSites > 0
                     ? "Verify your domain to check launch readiness"
-                    : "Connect your app to check if it is safe to ship"
+                    : "Add your website to check if it is safe to ship"
                   : isAllPaused
                     ? "Monitoring is paused"
                     : hardening.length > 0
@@ -148,16 +136,16 @@ export function Overview({
             </h2>
             <p className="briefing-summary">
               {blockers.length > 0
-                ? `${blockers.length} launch-blocking exposure${blockers.length === 1 ? "" : "s"} (${critical} critical, ${high} high)${hardening.length > 0 ? ` · ${hardening.length} lower-urgency hardening item${hardening.length === 1 ? "" : "s"} can wait until after launch.` : " across your monitored sites, repos, and Supabase projects."}`
+                ? `${blockers.length} launch-blocking exposure${blockers.length === 1 ? "" : "s"} (${critical} critical, ${high} high)${hardening.length > 0 ? ` · ${hardening.length} lower-urgency hardening item${hardening.length === 1 ? "" : "s"} can wait until after launch.` : " across your websites, repositories, and databases."}`
                 : hardening.length > 0
-                  ? `Zero leaked keys, open anon tables, or critical blockers found. ${medium} medium · ${low} low${info > 0 ? ` · ${info} info` : ""} defense-in-depth item${hardening.length === 1 ? "" : "s"} can be polished anytime.`
+                  ? `Zero leaked keys, open public tables, or critical blockers found. ${medium} medium · ${low} low${info > 0 ? ` · ${info} info` : ""} defense-in-depth item${hardening.length === 1 ? "" : "s"} can be polished anytime.`
                   : sites.length === 0 && connectionCount === 0
-                    ? "Add a live URL, GitHub repo, or Supabase project — Bulwark checks for leaked keys, open anon tables, and AI/billing footguns."
+                    ? "Add a website and attach its GitHub repo and database — Bulwark checks all three together for leaked keys, open tables, and auth gaps."
                     : isAllPaused
                       ? "Your connected sites are paused. Resume monitoring whenever you are ready."
                       : pendingSites > 0 && !hasMonitoredAssets
                         ? "Verify your pending site to run external checks."
-                        : "Latest checks found no leaked credentials, open anon tables, or critical exposures."}
+                        : "Latest checks found no leaked credentials, open public tables, or critical exposures."}
             </p>
           </div>
           {openFindings.length > 0 ? (
@@ -168,10 +156,7 @@ export function Overview({
               </Button>
             </div>
           ) : sites.length === 0 && connectionCount === 0 ? (
-            <div className="title-actions">
-              <Button onClick={() => go("Integrations", "platforms")}>Connect GitHub / Supabase</Button>
-              <Button dark onClick={openModal}>+ Add site</Button>
-            </div>
+            <Button dark onClick={openModal}>+ Add website</Button>
           ) : pendingSites > 0 || !hasMonitoredAssets ? (
             <Button onClick={() => go("Sites")}>{pendingSites > 0 ? "Verify site" : "Manage sites"}</Button>
           ) : null}
@@ -348,23 +333,35 @@ export function Overview({
           </div>
           <div className="table">
             <div className="tr th">
-              <span>Domain</span>
+              <span>Website</span>
               <span>Health</span>
               <span>Last scan</span>
               <span>Open threats</span>
               <span>Stack</span>
             </div>
             {sites.map((s) => {
-              const health = siteHealth(s, findings);
+              const health = siteHealth(s, findings, connections);
+              const { githubRepo, backendLabel } = resolveSiteLinkedAssets(s, connections);
+              const linkedSummary = [githubRepo, backendLabel].filter(Boolean).join(" · ");
+              const openCount = findings.filter(
+                (f) => f.status === "open" && findingBelongsToSite(f, s, connections),
+              ).length;
               return (
                 <div className="tr" key={s.id}>
-                  <code className="table-domain" title={s.domain}>{s.domain}</code>
+                  <div className="site-domain-cell">
+                    <code className="table-domain" title={s.domain}>{s.domain}</code>
+                    {linkedSummary && (
+                      <small className="site-linked-sub" title={linkedSummary}>
+                        {linkedSummary}
+                      </small>
+                    )}
+                  </div>
                   <span>
                     <Dot tone={health.tone} />
                     {health.label}
                   </span>
                   <code>{relTime(s.last_scan_at)}</code>
-                  <span>{findings.filter((f) => f.site_id === s.id && f.status === "open").length}</span>
+                  <span>{openCount}</span>
                   <span>{stackLabel(s.stack)}</span>
                 </div>
               );

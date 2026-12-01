@@ -1,3 +1,4 @@
+import { findingBelongsToSite } from "./siteBindings.ts";
 import type { BackendProvider, ConnectionRow, FindingRow, SiteRow } from "./workspace.ts";
 
 export type CorrelatedFinding = {
@@ -93,6 +94,7 @@ export function findCorrelatedFindings(
   const currentSource = current.platform ?? "website";
   const currentTable = extractTableToken(current);
   const currentSecret = extractSecretFamily(current.check_key);
+  const currentSites = sites.filter((s) => findingBelongsToSite(current, s, connections));
 
   for (const candidate of allFindings) {
     if (candidate.id === current.id || candidate.status === "resolved") continue;
@@ -102,6 +104,11 @@ export function findCorrelatedFindings(
       currentSource === candidateSource &&
       current.check_key.startsWith("history_") === candidate.check_key.startsWith("history_");
     if (sameLayer) continue;
+
+    const candidateSites = sites.filter((s) => findingBelongsToSite(candidate, s, connections));
+    const sharedSite = currentSites.find((s) => candidateSites.some((cs) => cs.id === s.id));
+    // When both findings belong to explicitly bound websites, do not cross-link unrelated apps.
+    if (currentSites.length > 0 && candidateSites.length > 0 && !sharedSite) continue;
 
     let relationship: string | null = null;
 
@@ -143,7 +150,7 @@ export function findCorrelatedFindings(
         finding: candidate,
         layerLabel: layerOf(candidate, connections),
         targetLabel: targetOf(candidate, sites),
-        relationship,
+        relationship: sharedSite ? `${relationship} (${sharedSite.domain})` : relationship,
       });
     }
   }

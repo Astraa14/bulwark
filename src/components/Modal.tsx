@@ -1,13 +1,23 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { KEY_PROVIDERS, STACK_OPTIONS } from "@/lib/scanOutcomes";
 import {
+  formatBackendBadge,
+  normalizeRepoFullName,
+  parseSiteBindings,
+} from "@/lib/siteBindings";
+import {
   createSite,
-  scanSiteNow,
+  listGitHubRepos,
+  normalizeDomain,
+  saveSiteBindings,
+  scanLinkedLayers,
+  scanSiteStackNow,
   setSiteStack,
   verifySite,
   type addConnection,
   type BackendProvider,
   type ConnectionRow,
+  type GitHubRepoOption,
   type SiteRow,
   type SiteStack,
 } from "@/lib/workspace";
@@ -26,16 +36,14 @@ export function Modal({
   onChanged,
   onAddKey,
   onAddConnection,
-  onGoConnections,
   connections = [],
   initialSite,
 }: {
-  type: "site" | "key";
+  type: "site" | "site-links" | "key";
   close: () => void;
   onChanged: () => void;
   onAddKey?: (input: { provider: string; key: string; label?: string; model?: string }) => Promise<unknown>;
-  onAddConnection?: (input: Parameters<typeof addConnection>[0]) => Promise<unknown>;
-  onGoConnections?: () => void;
+  onAddConnection?: (input: Parameters<typeof addConnection>[0]) => Promise<ConnectionRow>;
   connections?: ConnectionRow[];
   initialSite?: SiteRow | null;
 }) {
@@ -47,36 +55,78 @@ export function Modal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [close]);
 
-  const [step, setStep] = useState<"form" | "verify" | "layers">(initialSite ? "verify" : "form");
+  const existingBindings = parseSiteBindings(initialSite);
+  const githubConnections = connections.filter((c) => c.type === "github");
+  const backendConnections = connections.filter((c) => c.type === "supabase");
+
+  const [step, setStep] = useState<"form" | "verify" | "done">(
+    type === "site" && initialSite ? "verify" : "form",
+  );
   const [domain, setDomain] = useState("");
-  const [stack, setStack] = useState<SiteStack>("nextjs-vercel");
+  const [stack, setStack] = useState<SiteStack>(initialSite?.stack ?? "nextjs-vercel");
   const [site, setSite] = useState<SiteRow | null>(initialSite ?? null);
-  const [verifiedNow, setVerifiedNow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [method, setMethod] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
 
-  // Inline Layer 2 (GitHub) & Layer 3 (Data Backend) quick-connect state
-  const [showGhForm, setShowGhForm] = useState(false);
+  // Per-site GitHub repo state
+  const initialGhConnId =
+    existingBindings.githubConnectionId ?? githubConnections[0]?.id ?? "";
+  const [ghMode, setGhMode] = useState<"none" | "existing" | "new">(() => {
+    if (existingBindings.githubRepo) {
+      return githubConnections.length > 0 ? "existing" : "new";
+    }
+    return "none";
+  });
+  const [selectedGhConnId, setSelectedGhConnId] = useState(initialGhConnId);
+  const [selectedRepo, setSelectedRepo] = useState(existingBindings.githubRepo ?? "");
+  const [repos, setRepos] = useState<GitHubRepoOption[]>([]);
+  const [reposLoading, setReposLoading] = useState(false);
   const [ghUsername, setGhUsername] = useState("");
   const [ghToken, setGhToken] = useState("");
-  const [ghConnectedLocal, setGhConnectedLocal] = useState(false);
+  const [ghNewRepo, setGhNewRepo] = useState("");
+  const [loadingTokenRepos, setLoadingTokenRepos] = useState(false);
 
-  const [showBackendForm, setShowBackendForm] = useState(false);
+  // Per-site Database / Base state
+  const [dbMode, setDbMode] = useState<"none" | "existing" | "new">(() => {
+    if (existingBindings.backendConnectionId) return "existing";
+    return "none";
+  });
+  const [selectedBackendId, setSelectedBackendId] = useState(
+    existingBindings.backendConnectionId ?? backendConnections[0]?.id ?? "",
+  );
   const [backendProvider, setBackendProvider] = useState<BackendProvider>("supabase");
   const [backendRef, setBackendRef] = useState("");
   const [backendUrl, setBackendUrl] = useState("");
   const [backendKey, setBackendKey] = useState("");
   const [backendName, setBackendName] = useState("");
-  const [backendConnectedLocal, setBackendConnectedLocal] = useState(false);
-  const [layerNotice, setLayerNotice] = useState<string | null>(null);
 
   // BYOK AI key modal state
   const [provider, setProvider] = useState<keyof typeof KEY_PROVIDERS>("openai");
   const [keyValue, setKeyValue] = useState("");
   const [keyLabel, setKeyLabel] = useState("");
   const [keyModel, setKeyModel] = useState<string>(KEY_PROVIDERS.openai.model);
+
+  useEffect(() => {
+    if (ghMode !== "existing" || !selectedGhConnId) return;
+    let active = true;
+    setReposLoading(true);
+    listGitHubRepos(selectedGhConnId)
+      .then((list) => {
+        if (!active) return;
+        setRepos(list);
+      })
+      .catch(() => {
+        if (active) setRepos([]);
+      })
+      .finally(() => {
+        if (active) setReposLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [ghMode, selectedGhConnId]);
 
   const copy = async (label: string, value: string) => {
     try {
@@ -168,18 +218,472 @@ export function Modal({
     );
   }
 
+  const connectAndLoadRepos = async () => {
+    if (!onAddConnection || loadingTokenRepos || busy) return;
+    setError(null);
+    if (!ghUsername.trim()) {
+      setError("Enter your GitHub username or organization first.");
+      return;
+    }
+    if (!ghToken.trim()) {
+      setError("Enter a read-only GitHub Personal Access Token first.");
+      return;
+    }
+    setLoadingTokenRepos(true);
+    try {
+      const createdConn = await onAddConnection({
+        type: "github",
+        githubUsername: ghUsername.trim(),
+        token: ghToken.trim(),
+      });
+      setSelectedGhConnId(createdConn.id);
+      setGhMode("existing");
+      setGhToken("");
+      const loaded = await listGitHubRepos(createdConn.id).catch(() => []);
+      setRepos(loaded);
+      if (loaded[0] && !selectedRepo) {
+        setSelectedRepo(loaded[0].full_name);
+      }
+      onChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingTokenRepos(false);
+    }
+  };
+
+  /**
+   * Resolves (and creates if needed) the chosen GitHub repo + Data Backend
+   * connections so the user only clicks ONE primary button.
+   */
+  const resolveBindingsOnSubmit = async (): Promise<{
+    bindings: {
+      githubConnectionId: string | null;
+      githubRepo: string | null;
+      backendConnectionId: string | null;
+    };
+    extraConnections: ConnectionRow[];
+  }> => {
+    const extraConnections: ConnectionRow[] = [];
+    let githubConnectionId: string | null = null;
+    let githubRepo: string | null = null;
+    let backendConnectionId: string | null = null;
+
+    if (ghMode === "existing" && selectedRepo.trim()) {
+      const normalized = normalizeRepoFullName(selectedRepo);
+      if (!normalized) {
+        throw new Error("Choose a repository in owner/repo format (e.g. octocat/my-app).");
+      }
+      githubConnectionId = selectedGhConnId || githubConnections[0]?.id || null;
+      githubRepo = normalized;
+    } else if (ghMode === "new" && (ghUsername.trim() || ghToken.trim() || ghNewRepo.trim())) {
+      if (!onAddConnection) throw new Error("GitHub connection handler unavailable.");
+      if (!ghUsername.trim()) throw new Error("Enter your GitHub username or organization.");
+      if (!ghToken.trim()) throw new Error("Enter a read-only GitHub token.");
+      const rawRepo = ghNewRepo.trim().includes("/")
+        ? ghNewRepo.trim()
+        : ghNewRepo.trim()
+          ? `${ghUsername.trim()}/${ghNewRepo.trim()}`
+          : "";
+      const normalized = normalizeRepoFullName(rawRepo);
+      if (!normalized) {
+        throw new Error("Enter the repository name for this website (e.g. my-app or owner/my-app).");
+      }
+      const createdGh = await onAddConnection({
+        type: "github",
+        githubUsername: ghUsername.trim(),
+        token: ghToken.trim(),
+      });
+      extraConnections.push(createdGh);
+      githubConnectionId = createdGh.id;
+      githubRepo = normalized;
+    }
+
+    if (dbMode === "existing" && selectedBackendId) {
+      backendConnectionId = selectedBackendId;
+    } else if (
+      dbMode === "new" &&
+      (backendRef.trim() || backendUrl.trim() || backendKey.trim())
+    ) {
+      if (!onAddConnection) throw new Error("Database connection handler unavailable.");
+      const createdDb = await onAddConnection({
+        type: "supabase",
+        backendProvider,
+        projectRef: backendRef.trim(),
+        projectUrl: backendUrl.trim() || undefined,
+        projectName: backendName.trim() || undefined,
+        apiKey: backendKey.trim() || undefined,
+      });
+      extraConnections.push(createdDb);
+      backendConnectionId = createdDb.id;
+    }
+
+    return {
+      bindings: { githubConnectionId, githubRepo, backendConnectionId },
+      extraConnections,
+    };
+  };
+
+  const renderLinkSelectors = () => (
+    <div className="site-stack-attach">
+      {/* 1. GitHub Repository for this website */}
+      <div className={`attach-box ${ghMode !== "none" ? "open" : ""}`}>
+        <div className="attach-box-head">
+          <div>
+            <strong>Code repository</strong>
+            <span>Optional · GitHub</span>
+          </div>
+          {ghMode === "none" ? (
+            <button
+              type="button"
+              className="attach-toggle"
+              onClick={() =>
+                setGhMode(githubConnections.length > 0 ? "existing" : "new")
+              }
+            >
+              + Attach repo
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="attach-toggle subtle"
+              onClick={() => {
+                setGhMode("none");
+                setSelectedRepo("");
+              }}
+            >
+              None
+            </button>
+          )}
+        </div>
+
+        {ghMode === "existing" && (
+          <div className="attach-box-body">
+            {githubConnections.length > 1 && (
+              <select
+                value={selectedGhConnId}
+                onChange={(e) => {
+                  setSelectedGhConnId(e.target.value);
+                  setSelectedRepo("");
+                }}
+                aria-label="GitHub account"
+              >
+                {githubConnections.map((c) => (
+                  <option value={c.id} key={c.id}>
+                    GitHub: @{c.githubUsername ?? c.label ?? "account"}
+                  </option>
+                ))}
+              </select>
+            )}
+            {reposLoading ? (
+              <p className="attach-hint">Loading repositories…</p>
+            ) : repos.length > 0 ? (
+              <select
+                value={selectedRepo}
+                onChange={(e) => {
+                  if (e.target.value === "__new__") {
+                    setGhMode("new");
+                  } else {
+                    setSelectedRepo(e.target.value);
+                  }
+                }}
+                aria-label="Repository for this website"
+              >
+                <option value="">Choose repository for this website…</option>
+                {repos.map((r) => (
+                  <option value={r.full_name} key={r.full_name}>
+                    {r.full_name} {r.private ? "(private)" : "(public)"}
+                  </option>
+                ))}
+                <option value="__new__">+ Use another GitHub account…</option>
+              </select>
+            ) : (
+              <input
+                value={selectedRepo}
+                onChange={(e) => setSelectedRepo(e.target.value)}
+                placeholder="owner/repository (e.g. octocat/my-app)"
+                autoComplete="off"
+              />
+            )}
+            {repos.length === 0 && !reposLoading && (
+              <button
+                type="button"
+                className="link-inline-btn"
+                onClick={() => setGhMode("new")}
+              >
+                + Connect a different GitHub token
+              </button>
+            )}
+          </div>
+        )}
+
+        {ghMode === "new" && (
+          <div className="attach-box-body">
+            <div className="attach-two-col">
+              <input
+                value={ghUsername}
+                onChange={(e) => setGhUsername(e.target.value)}
+                placeholder="GitHub username / org"
+                autoComplete="off"
+              />
+              <input
+                value={ghNewRepo}
+                onChange={(e) => setGhNewRepo(e.target.value)}
+                placeholder="Repo name (e.g. my-app)"
+                autoComplete="off"
+              />
+            </div>
+            <div className="attach-token-row">
+              <input
+                type="password"
+                value={ghToken}
+                onChange={(e) => setGhToken(e.target.value)}
+                placeholder="Read-only GitHub token (Contents: Read)"
+                autoComplete="off"
+              />
+              <button
+                type="button"
+                className="attach-toggle"
+                disabled={loadingTokenRepos || busy}
+                onClick={() => void connectAndLoadRepos()}
+              >
+                {loadingTokenRepos ? "Loading…" : "Load repos"}
+              </button>
+            </div>
+            {githubConnections.length > 0 && (
+              <button
+                type="button"
+                className="link-inline-btn"
+                onClick={() => setGhMode("existing")}
+              >
+                ← Pick from already connected GitHub account
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* 2. Database / Base for this website */}
+      <div className={`attach-box ${dbMode !== "none" ? "open" : ""}`}>
+        <div className="attach-box-head">
+          <div>
+            <strong>Database / Base</strong>
+            <span>Optional · Supabase, Firebase, Convex, PocketBase</span>
+          </div>
+          {dbMode === "none" ? (
+            <button
+              type="button"
+              className="attach-toggle"
+              onClick={() =>
+                setDbMode(backendConnections.length > 0 ? "existing" : "new")
+              }
+            >
+              + Attach base
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="attach-toggle subtle"
+              onClick={() => {
+                setDbMode("none");
+              }}
+            >
+              None
+            </button>
+          )}
+        </div>
+
+        {dbMode === "existing" && (
+          <div className="attach-box-body">
+            <select
+              value={selectedBackendId}
+              onChange={(e) => {
+                if (e.target.value === "__new__") {
+                  setDbMode("new");
+                } else {
+                  setSelectedBackendId(e.target.value);
+                }
+              }}
+              aria-label="Database for this website"
+            >
+              <option value="">Choose database for this website…</option>
+              {backendConnections.map((c) => (
+                <option value={c.id} key={c.id}>
+                  {formatBackendBadge(c)}
+                </option>
+              ))}
+              <option value="__new__">+ Connect a new database…</option>
+            </select>
+          </div>
+        )}
+
+        {dbMode === "new" && (
+          <div className="attach-box-body">
+            <div className="provider-pills" role="tablist" aria-label="Database provider">
+              {BACKEND_TABS.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  className={`summary-chip ${backendProvider === tab.id ? "active" : ""}`}
+                  onClick={() => {
+                    setBackendProvider(tab.id);
+                    setError(null);
+                  }}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+            {backendProvider === "supabase" && (
+              <>
+                <input
+                  value={backendRef}
+                  onChange={(e) => setBackendRef(e.target.value)}
+                  placeholder="Supabase project ref (from https://<ref>.supabase.co)"
+                  autoComplete="off"
+                />
+                <input
+                  type="password"
+                  value={backendKey}
+                  onChange={(e) => setBackendKey(e.target.value)}
+                  placeholder="Publishable / anon key (service_role refused)"
+                  autoComplete="off"
+                />
+              </>
+            )}
+            {backendProvider === "firebase" && (
+              <>
+                <input
+                  value={backendRef}
+                  onChange={(e) => setBackendRef(e.target.value)}
+                  placeholder="Firebase project ID (e.g. my-app-123)"
+                  autoComplete="off"
+                />
+                <input
+                  value={backendUrl}
+                  onChange={(e) => setBackendUrl(e.target.value)}
+                  placeholder="Realtime DB URL (optional, https://...firebaseio.com)"
+                  autoComplete="off"
+                />
+              </>
+            )}
+            {backendProvider === "convex" && (
+              <input
+                value={backendRef}
+                onChange={(e) => setBackendRef(e.target.value)}
+                placeholder="Convex deployment slug (e.g. happy-otter-123)"
+                autoComplete="off"
+              />
+            )}
+            {backendProvider === "pocketbase" && (
+              <input
+                value={backendUrl}
+                onChange={(e) => setBackendUrl(e.target.value)}
+                placeholder="PocketBase URL (e.g. https://pb.yourdomain.com)"
+                autoComplete="off"
+              />
+            )}
+            <input
+              value={backendName}
+              onChange={(e) => setBackendName(e.target.value)}
+              placeholder="Label (optional, e.g. Production DB)"
+              autoComplete="off"
+            />
+            {backendConnections.length > 0 && (
+              <button
+                type="button"
+                className="link-inline-btn"
+                onClick={() => setDbMode("existing")}
+              >
+                ← Pick from already connected databases
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  // Mode: editing Repo & Base for an existing website
+  if (type === "site-links" && initialSite) {
+    const saveLinks = async (e: FormEvent) => {
+      e.preventDefault();
+      if (busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const { bindings, extraConnections } = await resolveBindingsOnSubmit();
+        await saveSiteBindings(initialSite.id, bindings);
+        const updatedSite: SiteRow = {
+          ...initialSite,
+          display_name: JSON.stringify({ v: 1, ...bindings }),
+        };
+        const mergedConnections = [...connections, ...extraConnections];
+        void scanLinkedLayers(updatedSite, mergedConnections).then(onChanged);
+        onChanged();
+        close();
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    };
+
+    return (
+      <div className="modal-wrap">
+        <button type="button" className="modal-scrim" onClick={close} aria-label="Close" />
+        <div className="modal card modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-links-title">
+          <div className="modal-head">
+            <div>
+              <h2 id="modal-links-title">Repo &amp; base for {initialSite.domain}</h2>
+              <p>
+                Connect the repository and database that power this website so Bulwark scans and
+                correlates them together.
+              </p>
+            </div>
+            <button type="button" className="modal-close" onClick={close} aria-label="Close">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z"/></svg>
+            </button>
+          </div>
+          <form onSubmit={saveLinks}>
+            {renderLinkSelectors()}
+            {error && <p className="modal-error">{error}</p>}
+            <div className="modal-actions">
+              <Button type="button" onClick={close} disabled={busy}>
+                Cancel
+              </Button>
+              <Button type="submit" dark disabled={busy}>
+                {busy ? "Saving…" : "Save & scan"}
+              </Button>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
   const submitDomain = async (e: FormEvent) => {
     e.preventDefault();
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      const created = await createSite(domain);
+      const clean = normalizeDomain(domain);
+      if (!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(clean)) {
+        throw new Error("Enter a valid domain, e.g. myapp.com");
+      }
+      const { bindings, extraConnections } = await resolveBindingsOnSubmit();
+      const created = await createSite(clean, bindings);
       if (stack) {
         await setSiteStack(created.id, stack).catch(() => undefined);
       }
-      setSite({ ...created, stack });
+      const fullSite: SiteRow = { ...created, stack };
+      setSite(fullSite);
       setStep("verify");
+      const mergedConnections = [...connections, ...extraConnections];
+      if (bindings.githubRepo || bindings.backendConnectionId) {
+        void scanLinkedLayers(fullSite, mergedConnections).then(onChanged);
+      }
       onChanged();
     } catch (err) {
       setError((err as Error).message);
@@ -195,77 +699,17 @@ export function Modal({
     try {
       const res = await verifySite(site.id);
       setMethod(res.method);
-      setVerifiedNow(true);
-      setStep("layers");
+      setStep("done");
       onChanged();
-      scanSiteNow(site.id).then(onChanged).catch(() => undefined);
+      void scanSiteStackNow({ ...site, status: "verified" }, connections)
+        .then(onChanged)
+        .catch(() => undefined);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   };
-
-  const connectGitHubInline = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!onAddConnection || busy) return;
-    setBusy(true);
-    setError(null);
-    setLayerNotice(null);
-    try {
-      if (!ghUsername.trim()) throw new Error("Enter your GitHub username or organization.");
-      if (!ghToken.trim()) throw new Error("Enter a read-only Personal Access Token.");
-      await onAddConnection({
-        type: "github",
-        githubUsername: ghUsername.trim(),
-        token: ghToken.trim(),
-      });
-      setGhConnectedLocal(true);
-      setShowGhForm(false);
-      setGhUsername("");
-      setGhToken("");
-      setLayerNotice("GitHub connected. You can pick repositories to scan anytime.");
-      onChanged();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const connectBackendInline = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!onAddConnection || busy) return;
-    setBusy(true);
-    setError(null);
-    setLayerNotice(null);
-    try {
-      await onAddConnection({
-        type: "supabase",
-        backendProvider,
-        projectRef: backendRef.trim(),
-        projectUrl: backendUrl.trim() || undefined,
-        projectName: backendName.trim() || undefined,
-        apiKey: backendKey.trim() || undefined,
-      });
-      setBackendConnectedLocal(true);
-      setShowBackendForm(false);
-      setBackendRef("");
-      setBackendUrl("");
-      setBackendKey("");
-      setBackendName("");
-      setLayerNotice(`${backendProvider[0].toUpperCase()}${backendProvider.slice(1)} backend connected.`);
-      onChanged();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const hasGitHub = ghConnectedLocal || connections.some((c) => c.type === "github");
-  const hasBackend = backendConnectedLocal || connections.some((c) => c.type === "supabase");
-  const stepNum = step === "form" ? 1 : step === "verify" ? 2 : 3;
 
   return (
     <div className="modal-wrap">
@@ -273,20 +717,19 @@ export function Modal({
       <div className="modal card modal-wide" role="dialog" aria-modal="true" aria-labelledby="modal-site-title">
         <div className="modal-head">
           <div>
-            <small className="modal-step-kicker">STEP {stepNum} OF 3 · FULL-STACK PROTECTION</small>
             <h2 id="modal-site-title">
               {step === "form"
-                ? "Add your project"
+                ? "Add a website"
                 : step === "verify"
-                  ? "Verify domain ownership"
-                  : "Connect your code & backend"}
+                  ? `Verify ${site?.domain ?? "domain"}`
+                  : "Website verified"}
             </h2>
             <p>
               {step === "form"
-                ? "Start with your live domain and stack — next you can link your repo and database."
+                ? "Enter your domain, and optionally attach its repository and database."
                 : step === "verify"
-                  ? "Prove you control this domain with DNS or a meta tag."
-                  : "Bulwark is strongest when your Website, GitHub Repo, and Data Backend work together."}
+                  ? "Confirm you control this domain with a DNS TXT record or HTML meta tag."
+                  : "Bulwark is now scanning your website alongside any linked repository and database."}
             </p>
           </div>
           <button type="button" className="modal-close" onClick={close} aria-label="Close">
@@ -296,43 +739,48 @@ export function Modal({
 
         {step === "form" && (
           <form onSubmit={submitDomain}>
-            <label htmlFor="site-domain-input">Live domain</label>
-            <input
-              id="site-domain-input"
-              value={domain}
-              onChange={(e) => setDomain(e.target.value)}
-              placeholder="myapp.com"
-              autoFocus
-            />
-            <label htmlFor="site-stack-select">App stack</label>
-            <select
-              id="site-stack-select"
-              value={stack}
-              onChange={(e) => setStack(e.target.value as SiteStack)}
-            >
-              {STACK_OPTIONS.map((opt) => (
-                <option value={opt.value} key={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div className="domain-stack-row">
+              <div>
+                <label htmlFor="site-domain-input">Website domain</label>
+                <input
+                  id="site-domain-input"
+                  value={domain}
+                  onChange={(e) => setDomain(e.target.value)}
+                  placeholder="myapp.com"
+                  autoFocus
+                />
+              </div>
+              <div>
+                <label htmlFor="site-stack-select">Framework</label>
+                <select
+                  id="site-stack-select"
+                  value={stack}
+                  onChange={(e) => setStack(e.target.value as SiteStack)}
+                >
+                  {STACK_OPTIONS.map((opt) => (
+                    <option value={opt.value} key={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {renderLinkSelectors()}
+
             {error && <p className="modal-error">{error}</p>}
             <Button type="submit" dark disabled={busy}>
-              {busy ? "Adding…" : "Continue →"}
+              {busy ? "Adding…" : "Add website →"}
             </Button>
             <p className="modal-note">
-              Bulwark is 100% read-only across all 3 layers: your live domain, your GitHub
-              repository, and your data backend (Supabase, Firebase, Convex, PocketBase, or SQL).
+              Read-only checks across your live website, GitHub repository, and database. You can
+              also attach or change a site&apos;s repo and base anytime in Sites.
             </p>
           </form>
         )}
 
         {step === "verify" && site && (
           <>
-            <p className="modal-note">
-              Choose one method. DNS is fastest, or continue to connect your repo &amp; backend while
-              DNS propagates.
-            </p>
             <div className="verify-box">
               <small>OPTION 1 — DNS TXT RECORD</small>
               <div className="code-line">
@@ -348,13 +796,12 @@ export function Modal({
                 </button>
               </div>
               <ol className="verify-steps">
-                <li>In your DNS provider, add a <code>TXT</code> record at the name above.</li>
-                <li>Paste the token as its value, with nothing else in the record.</li>
-                <li>Wait for propagation, then press Verify now.</li>
+                <li>Add a <code>TXT</code> record at the host above with this token.</li>
+                <li>Wait for DNS propagation, then click Verify now.</li>
               </ol>
             </div>
             <div className="verify-box">
-              <small>OPTION 2 — HTML META TAG IN THE HOMEPAGE &lt;HEAD&gt;</small>
+              <small>OPTION 2 — HTML META TAG IN &lt;HEAD&gt;</small>
               <div className="code-line">
                 <code className="token">{`<meta name="bulwark-verify" content="${site.verify_token}" />`}</code>
                 <button
@@ -366,223 +813,30 @@ export function Modal({
                   {copied === "meta" ? "Copied" : "Copy"}
                 </button>
               </div>
-              <ol className="verify-steps">
-                <li>Paste the tag into the <code>&lt;head&gt;</code> of your homepage&apos;s HTML and deploy.</li>
-                <li>Press Verify now.</li>
-              </ol>
             </div>
             {error && <p className="modal-error">{error}</p>}
             <div className="modal-actions">
               <Button dark onClick={verify} disabled={busy}>
                 {busy ? "Checking…" : "Verify now"}
               </Button>
-              <Button
-                onClick={() => {
-                  setError(null);
-                  setStep("layers");
-                }}
-                disabled={busy}
-              >
-                Continue to Repo &amp; Backend →
+              <Button onClick={close} disabled={busy}>
+                Verify later
               </Button>
             </div>
           </>
         )}
 
-        {step === "layers" && (
-          <div className="layers-step">
-            {layerNotice && <p className="save-note">{layerNotice}</p>}
-            {error && <p className="modal-error">{error}</p>}
-
-            <div className="layer-checklist">
-              <div className="layer-item connected">
-                <div className="layer-item-head">
-                  <div>
-                    <span className="layer-num">1</span>
-                    <strong>Live Website · {site?.domain}</strong>
-                  </div>
-                  <span className="tag">
-                    <Dot tone={verifiedNow ? "healthy" : "medium"} />
-                    {verifiedNow
-                      ? `Verified (${method === "dns" ? "DNS TXT" : "meta tag"})`
-                      : "Pending DNS verify"}
-                  </span>
-                </div>
-                <p>
-                  {verifiedNow
-                    ? "First external scan is running now (TLS, headers, lazy JS chunks, takeover CNAMEs)."
-                    : "Saved in Sites — click Verify once your DNS record propagates."}
-                </p>
-              </div>
-
-              <div className={`layer-item ${hasGitHub ? "connected" : ""}`}>
-                <div className="layer-item-head">
-                  <div>
-                    <span className="layer-num">2</span>
-                    <strong>Code Repository · GitHub</strong>
-                  </div>
-                  {hasGitHub ? (
-                    <span className="tag">
-                      <Dot tone="healthy" />
-                      Connected
-                    </span>
-                  ) : onAddConnection ? (
-                    <Button onClick={() => setShowGhForm((v) => !v)}>
-                      {showGhForm ? "Close" : "+ Connect GitHub"}
-                    </Button>
-                  ) : null}
-                </div>
-                <p>
-                  Catches server-side bugs Website scans cannot see: unauthenticated AI routes,
-                  unsigned Stripe webhooks, SSRF, SQL/shell injection, Convex/Server Action auth
-                  gaps, lockfile CVEs, and git-history secrets.
-                </p>
-                {showGhForm && !hasGitHub && (
-                  <form className="inline-layer-form" onSubmit={connectGitHubInline}>
-                    <input
-                      value={ghUsername}
-                      onChange={(e) => setGhUsername(e.target.value)}
-                      placeholder="GitHub username or org (e.g. octocat)"
-                      autoComplete="off"
-                    />
-                    <input
-                      type="password"
-                      value={ghToken}
-                      onChange={(e) => setGhToken(e.target.value)}
-                      placeholder="Fine-grained PAT (Contents: Read-only)"
-                      autoComplete="off"
-                    />
-                    <Button type="submit" dark disabled={busy}>
-                      {busy ? "Connecting…" : "Save GitHub connection"}
-                    </Button>
-                  </form>
-                )}
-              </div>
-
-              <div className={`layer-item ${hasBackend ? "connected" : ""}`}>
-                <div className="layer-item-head">
-                  <div>
-                    <span className="layer-num">3</span>
-                    <strong>Data &amp; Auth Backend</strong>
-                  </div>
-                  {hasBackend ? (
-                    <span className="tag">
-                      <Dot tone="healthy" />
-                      Connected
-                    </span>
-                  ) : onAddConnection ? (
-                    <Button onClick={() => setShowBackendForm((v) => !v)}>
-                      {showBackendForm ? "Close" : "+ Connect Backend"}
-                    </Button>
-                  ) : null}
-                </div>
-                <p>
-                  Read-only live checks for <strong>Supabase</strong>, <strong>Firebase</strong>,{" "}
-                  <strong>Convex</strong>, or <strong>PocketBase</strong> (0 bytes of user row data
-                  read). Using Prisma, Drizzle, or Neon Postgres? Connecting GitHub in Layer 2
-                  automatically scans your SQL, Server Actions, and DB URIs.
-                </p>
-                {showBackendForm && !hasBackend && (
-                  <form className="inline-layer-form" onSubmit={connectBackendInline}>
-                    <div className="provider-pills" role="tablist" aria-label="Backend provider">
-                      {BACKEND_TABS.map((tab) => (
-                        <button
-                          key={tab.id}
-                          type="button"
-                          className={`summary-chip ${backendProvider === tab.id ? "active" : ""}`}
-                          onClick={() => {
-                            setBackendProvider(tab.id);
-                            setError(null);
-                          }}
-                        >
-                          {tab.label}
-                        </button>
-                      ))}
-                    </div>
-                    {backendProvider === "supabase" && (
-                      <>
-                        <input
-                          value={backendRef}
-                          onChange={(e) => setBackendRef(e.target.value)}
-                          placeholder="Supabase project ref (from https://<ref>.supabase.co)"
-                          autoComplete="off"
-                        />
-                        <input
-                          type="password"
-                          value={backendKey}
-                          onChange={(e) => setBackendKey(e.target.value)}
-                          placeholder="Publishable / anon key (service_role refused)"
-                          autoComplete="off"
-                        />
-                      </>
-                    )}
-                    {backendProvider === "firebase" && (
-                      <>
-                        <input
-                          value={backendRef}
-                          onChange={(e) => setBackendRef(e.target.value)}
-                          placeholder="Firebase project ID (e.g. my-vibe-app-123)"
-                          autoComplete="off"
-                        />
-                        <input
-                          value={backendUrl}
-                          onChange={(e) => setBackendUrl(e.target.value)}
-                          placeholder="Realtime DB URL (optional, https://...firebaseio.com)"
-                          autoComplete="off"
-                        />
-                        <input
-                          value={backendKey}
-                          onChange={(e) => setBackendKey(e.target.value)}
-                          placeholder="Public web API key AIza... (optional — never service account)"
-                          autoComplete="off"
-                        />
-                      </>
-                    )}
-                    {backendProvider === "convex" && (
-                      <input
-                        value={backendRef}
-                        onChange={(e) => setBackendRef(e.target.value)}
-                        placeholder="Convex deployment slug (e.g. happy-otter-123)"
-                        autoComplete="off"
-                      />
-                    )}
-                    {backendProvider === "pocketbase" && (
-                      <input
-                        value={backendUrl}
-                        onChange={(e) => setBackendUrl(e.target.value)}
-                        placeholder="PocketBase URL (e.g. https://pb.yourdomain.com)"
-                        autoComplete="off"
-                      />
-                    )}
-                    <input
-                      value={backendName}
-                      onChange={(e) => setBackendName(e.target.value)}
-                      placeholder="Display label (optional, e.g. Production DB)"
-                      autoComplete="off"
-                    />
-                    <Button type="submit" dark disabled={busy}>
-                      {busy ? "Connecting…" : `Save ${backendProvider} backend`}
-                    </Button>
-                  </form>
-                )}
-              </div>
-            </div>
-
-            <div className="modal-actions">
-              {hasGitHub && onGoConnections && (
-                <Button
-                  onClick={() => {
-                    close();
-                    onGoConnections();
-                  }}
-                >
-                  Choose repo &amp; run scans →
-                </Button>
-              )}
-              <Button dark onClick={close}>
-                {hasGitHub || hasBackend ? "Done" : "Finish with website only"}
-              </Button>
-            </div>
+        {step === "done" && site && (
+          <div className="success">
+            <Dot tone="healthy" />
+            <h2>{site.domain} is verified</h2>
+            <p className="modal-note">
+              Ownership confirmed via {method === "dns" ? "DNS TXT" : "HTML meta tag"}. First scan
+              is running now.
+            </p>
+            <Button dark onClick={close}>
+              Done
+            </Button>
           </div>
         )}
       </div>
