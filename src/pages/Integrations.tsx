@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { BrandTile } from "@/components/BrandLogo";
 import { ConnectionsSection } from "@/components/ConnectionsSection";
 import { PlatformFindingsSection } from "@/components/PlatformFindingsSection";
 import { Button, Dot, PageTitle, Toggle } from "@/components/Ui";
@@ -18,6 +19,7 @@ import {
   type ScanConnectionResult,
   type Settings,
   type Severity,
+  type SiteRow,
 } from "@/lib/workspace";
 
 export function Integrations({
@@ -27,6 +29,7 @@ export function Integrations({
   onSave,
   onChanged,
   email,
+  sites = [],
   connections,
   loading,
   error,
@@ -46,6 +49,7 @@ export function Integrations({
   onSave: (patch: Partial<Settings>) => Promise<Settings>;
   onChanged: () => void;
   email?: string | null;
+  sites?: SiteRow[];
   connections: ConnectionRow[];
   loading: boolean;
   error: string | null;
@@ -152,19 +156,19 @@ export function Integrations({
           throw new Error("Add a Slack webhook URL before sending a test message.");
         }
         await apiPost("/api/alerts/test", { channel: "slack", webhookUrl: slackWebhook });
-        setMessage("Slack test sent. Save changes separately to keep this configuration.");
+        setMessage("Slack test sent. Click Save alert settings to keep changes.");
       } else if (channel === "discord") {
         if (!discordWebhook.trim()) {
           throw new Error("Add a Discord webhook URL before sending a test message.");
         }
         await apiPost("/api/alerts/test", { channel: "discord", webhookUrl: discordWebhook });
-        setMessage("Discord test sent. Save changes separately to keep this configuration.");
+        setMessage("Discord test sent. Click Save alert settings to keep changes.");
       } else {
         if (!alertEmail.trim()) {
           throw new Error("Enter an alert email address before sending a test email.");
         }
         await apiPost("/api/alerts/test", { channel: "email", email: alertEmail.trim() });
-        setMessage("Test email sent. Save changes separately to keep this configuration.");
+        setMessage("Test email sent. Click Save alert settings to keep changes.");
       }
     } catch (err) {
       setAlertError((err as Error).message);
@@ -201,12 +205,12 @@ export function Integrations({
     <>
       <PageTitle
         title="Integrations"
-        subtitle="Send alerts to your team, and connect the platforms Bulwark scans."
+        subtitle="Connect your repositories and databases, and route security alerts to Slack, Discord, or email."
       />
       <div className="tabs" role="tablist" aria-label="Integration sections">
         {(
           [
-            { id: "alerts", label: "Alerts", count: undefined },
+            { id: "alerts", label: "Alert channels", count: undefined },
             { id: "platforms", label: "Platform connections", count: connections.length },
             { id: "findings", label: "Platform findings", count: platformFindings.length },
           ] as const
@@ -224,65 +228,35 @@ export function Integrations({
           </button>
         ))}
       </div>
+
       {activeTab === "alerts" && (
         <div className="integration-body">
           <div className="api-grid">
             <div className="alert-stack">
-              <section className="card setting-list">
-                <div className="setting-title">
-                  <h3>Delivery threshold &amp; weekly digest</h3>
-                  <p>
-                    Applies across Slack, Discord, and email alerts. Failed deliveries retry
-                    automatically via the alert outbox.
-                  </p>
-                </div>
-                <div className="setting-row">
-                  <span>
-                    <strong>Minimum severity</strong>
-                    <small>Lower severities are still recorded in the app.</small>
-                  </span>
-                  <select
-                    className="inline-select"
-                    value={severity}
-                    onChange={(e) => setSeverity(e.target.value as Severity)}
-                  >
-                    {SEVERITY_ORDER.map((s) => (
-                      <option value={s} key={s}>
-                        {s[0].toUpperCase() + s.slice(1)} and above
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div className="setting-row">
-                  <span>
-                    <strong>Weekly posture digest</strong>
-                    <small>
-                      A quiet once-a-week summary across your enabled channels, even when all scans
-                      are clean.
-                    </small>
-                  </span>
-                  <Toggle
-                    checked={weeklyDigestEnabled}
-                    onChange={setWeeklyDigestEnabled}
-                    title="Enable or disable weekly posture digest"
-                  />
-                </div>
-                <div className="setting-actions">
-                  <Button
-                    onClick={() => void triggerDigestPreview()}
-                    disabled={!anyChannelEnabled || busy !== null}
-                  >
-                    {busy === "digest" ? "Sending digest…" : "Send digest now"}
-                  </Button>
-                </div>
-              </section>
+              {alertError && <p className="modal-error" role="alert">{alertError}</p>}
+              {message && <p className="save-note" role="status" aria-live="polite">{message}</p>}
 
               <section className="card setting-list">
-                <div className="setting-title">
-                  <h3>Slack</h3>
-                  <p>
-                    Create an incoming webhook in Slack, then paste the URL here. Stored encrypted at rest.
-                  </p>
+                <div className="setting-title channel-card-head">
+                  <BrandTile brand="slack" size="md" />
+                  <div className="channel-card-copy">
+                    <div className="channel-title-line">
+                      <h3>Slack</h3>
+                      <span className="conn-state-pill">
+                        <Dot
+                          tone={
+                            slackConfigured && slackEnabled
+                              ? "healthy"
+                              : slackConfigured
+                                ? "medium"
+                                : "info"
+                          }
+                        />
+                        {slackConfigured ? (slackEnabled ? "Enabled" : "Paused") : "Not configured"}
+                      </span>
+                    </div>
+                    <p>Send real-time alerts to a Slack channel via an incoming webhook.</p>
+                  </div>
                 </div>
                 <div className="field-block">
                   <label htmlFor="slack-webhook">Incoming webhook URL</label>
@@ -306,33 +280,54 @@ export function Integrations({
                       {showSlackWebhook ? "Hide" : "Show"}
                     </button>
                   </div>
-                  <small className="field-help">Only https://hooks.slack.com/services/... URLs are accepted.</small>
                 </div>
                 <div className="setting-row">
                   <span>
-                    <strong>Send Slack alerts</strong>
-                    <small>Off pauses delivery without deleting the webhook.</small>
+                    <strong>Enable Slack notifications</strong>
+                    <small>Pause anytime without removing the webhook URL.</small>
                   </span>
-                  <Toggle
-                    checked={slackEnabled && slackConfigured}
-                    onChange={setSlackEnabled}
-                    disabled={!slackConfigured}
-                    title={slackConfigured ? "Enable or pause Slack alerts" : "Add a Slack webhook URL first"}
-                  />
-                </div>
-                <div className="setting-actions">
-                  <Button onClick={() => void testChannel("slack")} disabled={!slackConfigured || busy !== null}>
-                    {busy === "test-slack" ? "Sending…" : "Send test Slack"}
-                  </Button>
+                  <div className="channel-inline-controls">
+                    <Button
+                      onClick={() => void testChannel("slack")}
+                      disabled={!slackConfigured || busy !== null}
+                    >
+                      {busy === "test-slack" ? "Sending…" : "Send test"}
+                    </Button>
+                    <Toggle
+                      checked={slackEnabled && slackConfigured}
+                      onChange={setSlackEnabled}
+                      disabled={!slackConfigured}
+                      title={slackConfigured ? "Enable or pause Slack alerts" : "Add a Slack webhook URL first"}
+                    />
+                  </div>
                 </div>
               </section>
 
               <section className="card setting-list">
-                <div className="setting-title">
-                  <h3>Discord</h3>
-                  <p>
-                    In Discord, open Server Settings → Integrations → Webhooks, copy the URL, and paste it here.
-                  </p>
+                <div className="setting-title channel-card-head">
+                  <BrandTile brand="discord" size="md" />
+                  <div className="channel-card-copy">
+                    <div className="channel-title-line">
+                      <h3>Discord</h3>
+                      <span className="conn-state-pill">
+                        <Dot
+                          tone={
+                            discordConfigured && discordEnabled
+                              ? "healthy"
+                              : discordConfigured
+                                ? "medium"
+                                : "info"
+                          }
+                        />
+                        {discordConfigured
+                          ? discordEnabled
+                            ? "Enabled"
+                            : "Paused"
+                          : "Not configured"}
+                      </span>
+                    </div>
+                    <p>Post severity-colored embeds with direct links to findings in Discord.</p>
+                  </div>
                 </div>
                 <div className="field-block">
                   <label htmlFor="discord-webhook">Discord webhook URL</label>
@@ -356,36 +351,56 @@ export function Integrations({
                       {showDiscordWebhook ? "Hide" : "Show"}
                     </button>
                   </div>
-                  <small className="field-help">Only official discord.com webhook URLs are accepted.</small>
                 </div>
                 <div className="setting-row">
                   <span>
-                    <strong>Send Discord alerts</strong>
-                    <small>Posts a severity-colored embed with a deep link to the finding.</small>
+                    <strong>Enable Discord notifications</strong>
+                    <small>Open Server Settings → Integrations → Webhooks to create a URL.</small>
                   </span>
-                  <Toggle
-                    checked={discordEnabled && discordConfigured}
-                    onChange={setDiscordEnabled}
-                    disabled={!discordConfigured}
-                    title={discordConfigured ? "Enable or pause Discord alerts" : "Add a Discord webhook URL first"}
-                  />
-                </div>
-                <div className="setting-actions">
-                  <Button
-                    onClick={() => void testChannel("discord")}
-                    disabled={!discordConfigured || busy !== null}
-                  >
-                    {busy === "test-discord" ? "Sending…" : "Send test Discord"}
-                  </Button>
+                  <div className="channel-inline-controls">
+                    <Button
+                      onClick={() => void testChannel("discord")}
+                      disabled={!discordConfigured || busy !== null}
+                    >
+                      {busy === "test-discord" ? "Sending…" : "Send test"}
+                    </Button>
+                    <Toggle
+                      checked={discordEnabled && discordConfigured}
+                      onChange={setDiscordEnabled}
+                      disabled={!discordConfigured}
+                      title={discordConfigured ? "Enable or pause Discord alerts" : "Add a Discord webhook URL first"}
+                    />
+                  </div>
                 </div>
               </section>
 
               <section className="card setting-list">
-                <div className="setting-title">
-                  <h3>Email</h3>
-                  <p>
-                    Receive one email per scan with new findings above your threshold. Delivered via Resend.
-                  </p>
+                <div className="setting-title channel-card-head">
+                  <BrandTile brand="email" size="md" />
+                  <div className="channel-card-copy">
+                    <div className="channel-title-line">
+                      <h3>Email</h3>
+                      <span className="conn-state-pill">
+                        <Dot
+                          tone={
+                            emailConfiguredOnServer && emailReady && emailEnabled
+                              ? "healthy"
+                              : emailReady
+                                ? "medium"
+                                : "info"
+                          }
+                        />
+                        {!emailConfiguredOnServer
+                          ? "Needs server key"
+                          : emailReady
+                            ? emailEnabled
+                              ? "Enabled"
+                              : "Paused"
+                            : "Not configured"}
+                      </span>
+                    </div>
+                    <p>Receive one summary email per scan when new exposures appear.</p>
+                  </div>
                 </div>
                 <div className="field-block">
                   <label htmlFor="alert-email">Recipient email</label>
@@ -398,37 +413,75 @@ export function Integrations({
                     placeholder={email ?? "you@example.com"}
                     aria-label="Alert email address"
                   />
-                  <small className="field-help">
-                    {emailConfiguredOnServer
-                      ? "Server email delivery is configured and ready."
-                      : "Set RESEND_API_KEY (and optionally BULWARK_EMAIL_FROM) on the server to activate email delivery."}
-                  </small>
+                  {!emailConfiguredOnServer && (
+                    <small className="field-help">
+                      Set RESEND_API_KEY on the server to enable outbound email delivery.
+                    </small>
+                  )}
                 </div>
                 <div className="setting-row">
                   <span>
-                    <strong>Send email alerts</strong>
-                    <small>Toggle email notifications for this workspace.</small>
+                    <strong>Enable email notifications</strong>
+                    <small>Delivered via Resend when findings meet your severity threshold.</small>
                   </span>
-                  <Toggle
-                    checked={emailEnabled && emailReady}
-                    onChange={setEmailEnabled}
-                    disabled={!emailReady}
-                    title={emailReady ? "Enable or pause email alerts" : "Enter an alert email address first"}
-                  />
-                </div>
-                <div className="setting-actions">
-                  <Button
-                    onClick={() => void testChannel("email")}
-                    disabled={!emailReady || !emailConfiguredOnServer || busy !== null}
-                  >
-                    {busy === "test-email" ? "Sending…" : "Send test email"}
-                  </Button>
+                  <div className="channel-inline-controls">
+                    <Button
+                      onClick={() => void testChannel("email")}
+                      disabled={!emailReady || !emailConfiguredOnServer || busy !== null}
+                    >
+                      {busy === "test-email" ? "Sending…" : "Send test"}
+                    </Button>
+                    <Toggle
+                      checked={emailEnabled && emailReady}
+                      onChange={setEmailEnabled}
+                      disabled={!emailReady}
+                      title={emailReady ? "Enable or pause email alerts" : "Enter an alert email address first"}
+                    />
+                  </div>
                 </div>
               </section>
 
               <section className="card setting-list">
-                {alertError && <p className="modal-error" role="alert">{alertError}</p>}
-                {message && <p className="save-note" role="status" aria-live="polite">{message}</p>}
+                <div className="setting-title">
+                  <h3>Delivery rules &amp; weekly digest</h3>
+                  <p>Applies across all enabled notification channels.</p>
+                </div>
+                <div className="setting-row">
+                  <span>
+                    <strong>Minimum severity</strong>
+                    <small>Lower severities are still recorded inside Bulwark.</small>
+                  </span>
+                  <select
+                    className="inline-select"
+                    value={severity}
+                    onChange={(e) => setSeverity(e.target.value as Severity)}
+                  >
+                    {SEVERITY_ORDER.map((s) => (
+                      <option value={s} key={s}>
+                        {s[0].toUpperCase() + s.slice(1)} and above
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="setting-row">
+                  <span>
+                    <strong>Weekly posture digest</strong>
+                    <small>Once-a-week summary across enabled channels, even when all clear.</small>
+                  </span>
+                  <div className="channel-inline-controls">
+                    <Button
+                      onClick={() => void triggerDigestPreview()}
+                      disabled={!anyChannelEnabled || busy !== null}
+                    >
+                      {busy === "digest" ? "Sending…" : "Send preview"}
+                    </Button>
+                    <Toggle
+                      checked={weeklyDigestEnabled}
+                      onChange={setWeeklyDigestEnabled}
+                      title="Enable or disable weekly posture digest"
+                    />
+                  </div>
+                </div>
                 <div className="setting-actions">
                   <Button dark onClick={() => void saveAlerts()} disabled={busy !== null}>
                     {busy === "save" ? "Saving…" : "Save alert settings"}
@@ -438,13 +491,13 @@ export function Integrations({
 
               <section className="card setting-list">
                 <div className="setting-title">
-                  <h3>Recent alert deliveries</h3>
-                  <p>Outbox delivery log with automatic retry status across Slack, Discord, and email.</p>
-                  <div className="title-actions">
+                  <div className="channel-title-line">
+                    <h3>Recent deliveries</h3>
                     <Button onClick={() => void loadDeliveries()} disabled={deliveriesLoading}>
                       {deliveriesLoading ? "Refreshing…" : "↻ Refresh"}
                     </Button>
                   </div>
+                  <p>Outbox delivery log with automatic retry status.</p>
                 </div>
                 {deliveries.length === 0 ? (
                   <p className="muted pad">No alert deliveries recorded yet.</p>
@@ -482,9 +535,10 @@ export function Integrations({
                 )}
               </section>
             </div>
+
             <div>
               <section className="card side-setting">
-                <h3>Status</h3>
+                <h3>Channel summary</h3>
                 <div>
                   <span>Slack</span>
                   <code>
@@ -520,7 +574,7 @@ export function Integrations({
                 <p>Workspace: {email ?? "—"}</p>
               </section>
               <section className="card side-setting">
-                <h3>What gets sent</h3>
+                <h3>Alert preview</h3>
                 <pre className="slack-preview">{`:red_circle: *CRITICAL* on *example.com*
 > Supabase service_role key exposed
 > The service_role key bypasses Row Level Security.
@@ -536,6 +590,7 @@ export function Integrations({
         <div className="integration-body">
           <ConnectionsSection
             connections={connections}
+            sites={sites}
             loading={loading}
             error={error}
             onAdd={onAddConnection}

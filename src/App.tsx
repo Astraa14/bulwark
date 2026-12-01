@@ -320,6 +320,7 @@ function AppShell({ theme, onToggleTheme }: { theme: Theme; onToggleTheme: () =>
         void settingsState.reload();
       }}
       email={user?.email}
+      sites={sites}
       connections={connectionsState.connections}
       loading={connectionsState.loading}
       error={connectionsState.error}

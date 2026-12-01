@@ -4293,6 +4293,18 @@ pre.explanation {
   min-width: 0;
 }
 
+.attach-box-head > .attach-box-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.attach-box-head > .attach-box-identity > div {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
 .attach-box-head strong {
   font-size: 12.5px;
   font-weight: 600;
@@ -4399,6 +4411,7 @@ pre.explanation {
   height: 22px;
   display: inline-flex;
   align-items: center;
+  gap: 5px;
   padding: 0 8px;
   border: 1px solid var(--border);
   border-radius: 999px;
@@ -4406,10 +4419,14 @@ pre.explanation {
   color: var(--text-secondary);
   font-size: 11px;
   white-space: nowrap;
-  max-width: 210px;
+  max-width: 220px;
   overflow: hidden;
   text-overflow: ellipsis;
   transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.site-link-pill svg {
+  flex-shrink: 0;
 }
 
 .site-link-pill.add {
@@ -4482,4 +4499,428 @@ pre.explanation {
   .attach-two-col {
     grid-template-columns: 1fr;
   }
+}
+
+/* ---------------- Brand logos, Platform Connections catalog & cards */
+.brand-tile {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.brand-tile-sm {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+.brand-tile-md {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+}
+
+.brand-tile-lg {
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+}
+
+.brand-supabase {
+  background: rgba(62, 207, 142, 0.08);
+  border-color: rgba(62, 207, 142, 0.22);
+}
+
+.brand-firebase {
+  background: rgba(255, 179, 0, 0.08);
+  border-color: rgba(255, 179, 0, 0.22);
+}
+
+.brand-convex {
+  background: rgba(243, 100, 54, 0.08);
+  border-color: rgba(243, 100, 54, 0.22);
+}
+
+.brand-pocketbase {
+  background: rgba(16, 185, 129, 0.07);
+  border-color: rgba(16, 185, 129, 0.2);
+}
+
+.brand-slack {
+  background: rgba(54, 197, 240, 0.07);
+  border-color: rgba(54, 197, 240, 0.2);
+}
+
+.brand-discord {
+  background: rgba(88, 101, 242, 0.09);
+  border-color: rgba(88, 101, 242, 0.24);
+}
+
+.brand-email {
+  background: rgba(96, 165, 250, 0.08);
+  border-color: rgba(96, 165, 250, 0.22);
+}
+
+.provider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.connections-layout {
+  display: grid;
+  gap: 26px;
+}
+
+.conn-loading {
+  padding: 28px 20px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.conn-section {
+  display: grid;
+  gap: 14px;
+}
+
+.conn-section-head h3 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.conn-section-head p {
+  margin-top: 3px;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.provider-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 12px;
+}
+
+.provider-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 16px;
+  transition: border-color 0.14s ease, transform 0.14s ease;
+}
+
+.provider-card:hover {
+  border-color: var(--border-strong);
+}
+
+.provider-card.is-connected {
+  border-color: var(--border-strong);
+}
+
+.provider-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.provider-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.provider-status-pill.connected {
+  color: var(--text-primary);
+}
+
+.provider-card-copy {
+  display: grid;
+  gap: 5px;
+  flex: 1;
+}
+
+.provider-card-copy strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.provider-card-copy p {
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.provider-card > .button {
+  width: 100%;
+  justify-content: center;
+}
+
+.conn-cards-stack {
+  display: grid;
+  gap: 12px;
+}
+
+.conn-card {
+  overflow: hidden;
+}
+
+.conn-card-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  flex-wrap: wrap;
+}
+
+.conn-card-identity {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  min-width: 0;
+  flex: 1 1 280px;
+}
+
+.conn-card-titles {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.conn-card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.conn-card-title-row strong {
+  font-size: 14px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.conn-kind-badge {
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.conn-state-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.conn-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.conn-card-meta code {
+  color: var(--text-secondary);
+  font-size: 11.5px;
+}
+
+.conn-linked-sites {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.conn-card-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.conn-remove-btn {
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  transition: color 0.12s ease, background 0.12s ease, border-color 0.12s ease;
+}
+
+.conn-remove-btn:hover:not(:disabled) {
+  color: var(--status-critical);
+  background: var(--surface-danger);
+  border-color: var(--border-danger);
+}
+
+.conn-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 9px 18px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.conn-card-error {
+  color: var(--status-critical);
+}
+
+.conn-repo-drawer {
+  padding: 14px 18px 16px;
+  border-top: 1px solid var(--border);
+  background: var(--surface-subtle);
+  display: grid;
+  gap: 10px;
+}
+
+.conn-repo-drawer-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.conn-repo-drawer-head strong {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.conn-repo-drawer-head input {
+  height: 32px;
+  width: min(240px, 100%);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none;
+}
+
+.conn-repo-drawer-head input:focus {
+  border-color: var(--border-strong);
+}
+
+.conn-repo-list {
+  display: grid;
+  gap: 6px;
+}
+
+.conn-repo-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+}
+
+.conn-repo-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.conn-repo-info code {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.conn-repo-info small {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.conn-repo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.modal-brand-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.channel-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 13px;
+}
+
+.channel-card-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.channel-title-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.channel-inline-controls {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.platform-finding-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.platform-finding-impact {
+  color: var(--text-secondary) !important;
 }

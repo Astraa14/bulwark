@@ -4,10 +4,11 @@ import {
   GITHUB_INTERVAL_OPTIONS,
   SUPABASE_INTERVAL_OPTIONS,
   githubIntervalLabel,
-  supabaseIntervalLabel,
 } from "@/lib/scanOutcomes";
+import { resolveSiteLinkedAssets } from "@/lib/siteBindings";
 import {
   listGitHubSchedules,
+  relTime,
   shortDate,
   updateGitHubSchedule,
   type addConnection,
@@ -17,14 +18,49 @@ import {
   type GitHubRepoSchedule,
   type ScanConnectionResult,
   type ScanStatus,
+  type SiteRow,
 } from "@/lib/workspace";
+import { BrandIcon, BrandTile, connectionBrand, type BrandId } from "./BrandLogo";
 import { Button, Dot } from "./Ui";
 
-const BACKEND_PROVIDERS: { id: BackendProvider; label: string }[] = [
-  { id: "supabase", label: "Supabase" },
-  { id: "firebase", label: "Firebase" },
-  { id: "convex", label: "Convex" },
-  { id: "pocketbase", label: "PocketBase" },
+type ProviderSpec = {
+  id: "github" | BackendProvider;
+  label: string;
+  category: string;
+  summary: string;
+};
+
+const PROVIDER_CATALOG: ProviderSpec[] = [
+  {
+    id: "github",
+    label: "GitHub",
+    category: "Code & Secrets",
+    summary: "Scan repositories for leaked keys, auth gaps, SQL/SSRF bugs, and lockfile CVEs.",
+  },
+  {
+    id: "supabase",
+    label: "Supabase",
+    category: "Postgres & Auth",
+    summary: "Check Row Level Security, anon-exposed tables, RPCs, and public Storage buckets.",
+  },
+  {
+    id: "firebase",
+    label: "Firebase",
+    category: "Firestore & RTDB",
+    summary: "Detect open Test Mode rules across Cloud Firestore, Realtime DB, and Storage.",
+  },
+  {
+    id: "convex",
+    label: "Convex",
+    category: "Reactive Backend",
+    summary: "Verify deployment reachability and audit HTTP action CORS policies.",
+  },
+  {
+    id: "pocketbase",
+    label: "PocketBase",
+    category: "Collections & API",
+    summary: "Confirm collection list and view API rules are not left open to the public.",
+  },
 ];
 
 function providerTitle(c: ConnectionRow): string {
@@ -38,6 +74,7 @@ function providerTitle(c: ConnectionRow): string {
 
 export function ConnectionsSection({
   connections,
+  sites = [],
   loading,
   error,
   onAdd,
@@ -47,6 +84,7 @@ export function ConnectionsSection({
   onUpdateSupabaseSchedule,
 }: {
   connections: ConnectionRow[];
+  sites?: SiteRow[];
   loading: boolean;
   error: string | null;
   onAdd: (input: Parameters<typeof addConnection>[0]) => Promise<void>;
@@ -62,8 +100,7 @@ export function ConnectionsSection({
     input: { autoScanEnabled?: boolean; scanIntervalMinutes?: number },
   ) => Promise<void>;
 }) {
-  const [addType, setAddType] = useState<ConnectionType | null>(null);
-  const [backendProvider, setBackendProvider] = useState<BackendProvider>("supabase");
+  const [modalBrand, setModalBrand] = useState<ProviderSpec["id"] | null>(null);
   const [ghUsername, setGhUsername] = useState("");
   const [ghToken, setGhToken] = useState("");
   const [sbRef, setSbRef] = useState("");
@@ -75,18 +112,20 @@ export function ConnectionsSection({
   const [notice, setNotice] = useState<string | null>(null);
   const [webhookId, setWebhookId] = useState<string | null>(null);
   const [webhookSecret, setWebhookSecretState] = useState("");
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  // Inline repository drawer per GitHub connection
+  const [openRepoConnId, setOpenRepoConnId] = useState<string | null>(null);
+  const [repoFilter, setRepoFilter] = useState("");
   const [repos, setRepos] = useState<
     { full_name: string; owner: string; name: string; private: boolean }[]
   >([]);
   const [repoSchedules, setRepoSchedules] = useState<Record<string, GitHubRepoSchedule>>({});
   const [reposLoading, setReposLoading] = useState(false);
   const [reposError, setReposError] = useState<string | null>(null);
-  const [reposConnectionId, setReposConnectionId] = useState<string | null>(null);
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   const closeAddForm = () => {
-    setAddType(null);
-    setBackendProvider("supabase");
+    setModalBrand(null);
     setGhUsername("");
     setGhToken("");
     setSbRef("");
@@ -97,61 +136,62 @@ export function ConnectionsSection({
   };
 
   useEffect(() => {
-    if (!addType && !webhookId) return;
+    if (!modalBrand && !webhookId) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (webhookId) {
         setWebhookId(null);
         setWebhookSecretState("");
-      } else if (addType) {
+      } else if (modalBrand) {
         closeAddForm();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [addType, webhookId]);
+  }, [modalBrand, webhookId]);
 
   const submitConnection = async () => {
+    if (!modalBrand) return;
     setLocalError(null);
     setNotice(null);
     setBusy("add");
     try {
-      if (addType === "github") {
-        if (!ghUsername.trim()) throw new Error("Enter the GitHub username or organization.");
-        if (!ghToken.trim()) throw new Error("Enter a personal access token.");
+      if (modalBrand === "github") {
+        if (!ghUsername.trim()) throw new Error("Enter your GitHub username or organization.");
+        if (!ghToken.trim()) throw new Error("Enter a read-only personal access token.");
         await onAdd({
           type: "github",
           githubUsername: ghUsername.trim(),
           token: ghToken.trim(),
         });
-        setNotice("GitHub connection saved. Load its repositories to choose what to scan.");
-      } else if (addType === "supabase") {
-        if (backendProvider === "supabase") {
-          const projectRef = sbRef.trim().toLowerCase();
-          if (!/^[a-z0-9]{10,32}$/.test(projectRef)) {
-            throw new Error(
-              "Project ref must be the 10–32 character reference from the Supabase project URL.",
-            );
-          }
-          if (!sbKey.trim()) throw new Error("Enter the project's publishable (anon) key.");
-          await onAdd({
-            type: "supabase",
-            backendProvider: "supabase",
-            projectRef,
-            projectName: sbName.trim() || undefined,
-            apiKey: sbKey.trim(),
-          });
-        } else {
-          await onAdd({
-            type: "supabase",
-            backendProvider,
-            projectRef: sbRef.trim(),
-            projectUrl: sbUrl.trim() || undefined,
-            projectName: sbName.trim() || undefined,
-            apiKey: sbKey.trim() || undefined,
-          });
+        setNotice("GitHub connected. Click Repositories on the card to scan a repo.");
+      } else if (modalBrand === "supabase") {
+        const projectRef = sbRef.trim().toLowerCase();
+        if (!/^[a-z0-9]{10,32}$/.test(projectRef)) {
+          throw new Error(
+            "Project ref must be the 10–32 character reference from https://<ref>.supabase.co.",
+          );
         }
-        setNotice("Data backend connection saved. Run a scan when ready.");
+        if (!sbKey.trim()) throw new Error("Enter the project's publishable (anon) key.");
+        await onAdd({
+          type: "supabase",
+          backendProvider: "supabase",
+          projectRef,
+          projectName: sbName.trim() || undefined,
+          apiKey: sbKey.trim(),
+        });
+        setNotice("Supabase project connected.");
+      } else {
+        await onAdd({
+          type: "supabase",
+          backendProvider: modalBrand,
+          projectRef: sbRef.trim(),
+          projectUrl: sbUrl.trim() || undefined,
+          projectName: sbName.trim() || undefined,
+          apiKey: sbKey.trim() || undefined,
+        });
+        const label = PROVIDER_CATALOG.find((p) => p.id === modalBrand)?.label ?? "Database";
+        setNotice(`${label} connected.`);
       }
       closeAddForm();
     } catch (err) {
@@ -161,12 +201,13 @@ export function ConnectionsSection({
     }
   };
 
-  const removeConnection = async (id: string, type: ConnectionType) => {
-    if (!window.confirm("Remove this connection? Scans using it will stop working.")) return;
+  const removeConnection = async (id: string, type: ConnectionType, name: string) => {
+    if (!window.confirm(`Disconnect ${name}? Scheduled scans using it will stop.`)) return;
     setBusy(`remove-${id}`);
     setLocalError(null);
     try {
       await onRemove(id, type);
+      if (openRepoConnId === id) setOpenRepoConnId(null);
     } catch (err) {
       setLocalError((err as Error).message);
     } finally {
@@ -174,8 +215,13 @@ export function ConnectionsSection({
     }
   };
 
-  const loadRepos = async (id: string) => {
-    setReposConnectionId(id);
+  const toggleReposDrawer = async (id: string) => {
+    if (openRepoConnId === id) {
+      setOpenRepoConnId(null);
+      return;
+    }
+    setOpenRepoConnId(id);
+    setRepoFilter("");
     setRepos([]);
     setRepoSchedules({});
     setReposError(null);
@@ -198,14 +244,19 @@ export function ConnectionsSection({
     }
   };
 
-  const toggleRepoSchedule = async (
+  const changeRepoSchedule = async (
     connectionId: string,
     owner: string,
     repo: string,
-    autoScanEnabled: boolean,
-    scanIntervalMinutes: number,
+    rawValue: string,
   ) => {
     const key = `${owner}/${repo}`;
+    const autoScanEnabled = rawValue !== "off";
+    const scanIntervalMinutes =
+      rawValue === "off"
+        ? (repoSchedules[key]?.scanIntervalMinutes ?? 1440)
+        : Number(rawValue);
+
     setBusy(`gh-schedule-${key}`);
     setLocalError(null);
     setNotice(null);
@@ -219,8 +270,8 @@ export function ConnectionsSection({
       setRepoSchedules((prev) => ({ ...prev, [key]: updated }));
       setNotice(
         autoScanEnabled
-          ? `Scheduled ${githubIntervalLabel(scanIntervalMinutes).toLowerCase()} scans for ${key}.`
-          : `Paused scheduled scans for ${key}.`,
+          ? `Auto-scan set to ${githubIntervalLabel(scanIntervalMinutes).toLowerCase()} for ${key}.`
+          : `Paused auto-scan for ${key}.`,
       );
     } catch (err) {
       setLocalError((err as Error).message);
@@ -245,10 +296,9 @@ export function ConnectionsSection({
       ];
       if (result.newFindings) parts.push(`${result.newFindings} new`);
       if (result.reopenedFindings) parts.push(`${result.reopenedFindings} reopened`);
-      if (result.duplicate) parts.push("already recorded — no alert sent");
-      if (result.status !== "completed") parts.push(`status ${result.status}`);
+      if (result.status !== "completed") parts.push(`status: ${result.status}`);
       if (result.error) parts.push(result.error);
-      setNotice(`Scan finished: ${parts.join(" · ")}`);
+      setNotice(`Scan finished — ${parts.join(" · ")}`);
     } catch (err) {
       setLocalError((err as Error).message);
     } finally {
@@ -256,7 +306,7 @@ export function ConnectionsSection({
     }
   };
 
-  const setWebhookSecret = async (id: string, secret: string) => {
+  const saveWebhookSecret = async (id: string, secret: string) => {
     setBusy(`webhook-${id}`);
     setLocalError(null);
     setNotice(null);
@@ -264,7 +314,7 @@ export function ConnectionsSection({
       await onSetWebhookSecret(id, secret.trim());
       setWebhookId(null);
       setWebhookSecretState("");
-      setNotice("Webhook secret saved. Configure the same secret in GitHub.");
+      setNotice("Webhook secret saved.");
     } catch (err) {
       setLocalError((err as Error).message);
     } finally {
@@ -278,24 +328,28 @@ export function ConnectionsSection({
       setCopiedId(id);
       window.setTimeout(() => setCopiedId(null), 1500);
     } catch {
-      setLocalError("Copy failed. Select the URL and copy it manually.");
+      setLocalError("Copy failed. Select the text and copy manually.");
     }
   };
 
-  const updateSchedule = async (
-    id: string,
-    input: { autoScanEnabled?: boolean; scanIntervalMinutes?: number },
-  ) => {
+  const changeBackendSchedule = async (id: string, rawValue: string, currentInterval = 360) => {
     setBusy(`schedule-${id}`);
     setLocalError(null);
     setNotice(null);
     try {
-      await onUpdateSupabaseSchedule(id, input);
-      setNotice(
-        input.autoScanEnabled === false
-          ? "Scheduled Supabase scans paused."
-          : "Supabase scan schedule updated.",
-      );
+      if (rawValue === "off") {
+        await onUpdateSupabaseSchedule(id, {
+          autoScanEnabled: false,
+          scanIntervalMinutes: currentInterval,
+        });
+        setNotice("Automatic scans paused.");
+      } else {
+        await onUpdateSupabaseSchedule(id, {
+          autoScanEnabled: true,
+          scanIntervalMinutes: Number(rawValue),
+        });
+        setNotice("Scan schedule updated.");
+      }
     } catch (err) {
       setLocalError((err as Error).message);
     } finally {
@@ -308,15 +362,10 @@ export function ConnectionsSection({
     if (!coverage) return null;
     const parts: string[] = [];
     if (connection.type === "github") {
-      parts.push(`${coverage.filesRead ?? coverage.filesScanned ?? 0} files read`);
+      parts.push(`${coverage.filesRead ?? coverage.filesScanned ?? 0} files scanned`);
       if (typeof coverage.historyCommitsScanned === "number" && coverage.historyCommitsScanned > 0) {
         parts.push(`${coverage.historyCommitsScanned} recent commits checked`);
       }
-      if (coverage.treeTruncated) parts.push("file tree truncated by GitHub");
-      if (coverage.skippedByCap) parts.push(`${coverage.skippedByCap} not read (file cap)`);
-      if (coverage.skippedLarge) parts.push(`${coverage.skippedLarge} large files skipped`);
-      if (coverage.skippedNonText) parts.push(`${coverage.skippedNonText} non-text skipped`);
-      if (coverage.skippedUnreadable) parts.push(`${coverage.skippedUnreadable} unreadable`);
     } else if ((connection.backendProvider ?? "supabase") !== "supabase") {
       if (typeof coverage.tablesInspected === "number") {
         parts.push(`${coverage.tablesInspected} collections probed`);
@@ -328,14 +377,8 @@ export function ConnectionsSection({
       parts.push(`${coverage.tablesInspected ?? 0} tables inspected`);
       if (typeof coverage.anonReadableTables === "number" && coverage.anonReadableTables > 0) {
         parts.push(`${coverage.anonReadableTables} anon-readable table(s)`);
-      } else if (typeof coverage.anonTablesExposed === "number" && coverage.anonTablesExposed > 0) {
-        parts.push(`${coverage.anonTablesExposed} table(s) in anon schema`);
       }
-      if (typeof coverage.anonRpcsExposed === "number" && coverage.anonRpcsExposed > 0) {
-        parts.push(`${coverage.anonRpcsExposed} custom anon RPC(s)`);
-      }
-      parts.push(coverage.rlsChecked ? "RLS inspected (heuristic)" : "RLS helper not installed");
-      parts.push(coverage.storageChecked ? "storage checked" : "storage not checked");
+      if (coverage.storageChecked) parts.push("Storage checked");
     }
     return parts.join(" · ");
   };
@@ -343,436 +386,418 @@ export function ConnectionsSection({
   const scanTone = (status?: ScanStatus | null) =>
     status === "failed" ? "critical" : status === "partial" ? "medium" : "healthy";
 
-  return (
-    <>
-      <section className="card setting-list">
-        <div className="setting-title">
-          <h3>Connected code &amp; data backends</h3>
-          <p>
-            Read-only connections to GitHub repositories and your data backend (Supabase, Firebase,
-            Convex, or PocketBase). Bulwark never writes to your repositories or databases.
-          </p>
-          <div className="title-actions">
-            <button
-              type="button"
-              className="button dark"
-              onClick={() => setAddType("github")}
-              disabled={addType !== null || busy !== null}
-            >
-              + Connect GitHub
-            </button>
-            <button
-              type="button"
-              className="button"
-              onClick={() => setAddType("supabase")}
-              disabled={addType !== null || busy !== null}
-            >
-              + Connect Data Backend
-            </button>
-          </div>
+  const countByBrand = (brandId: ProviderSpec["id"]) =>
+    connections.filter((c) => connectionBrand(c) === brandId).length;
+
+  const sitesUsingConnection = (c: ConnectionRow): string[] => {
+    const matched: string[] = [];
+    for (const s of sites) {
+      const linked = resolveSiteLinkedAssets(s, connections);
+      if (c.type === "github" && linked.githubConnection?.id === c.id && linked.githubRepo) {
+        matched.push(`${s.domain} (${linked.githubRepo})`);
+      } else if (c.type === "supabase" && linked.backendConnection?.id === c.id) {
+        matched.push(s.domain);
+      }
+    }
+    return matched;
+  };
+
+  const filteredRepos = repos.filter((r) =>
+    r.full_name.toLowerCase().includes(repoFilter.trim().toLowerCase()),
+  );
+
+  const renderCatalogSection = (heading: string, subheading: string) => (
+    <section className="conn-section">
+      <div className="conn-section-head">
+        <div>
+          <h3>{heading}</h3>
+          <p>{subheading}</p>
         </div>
-        {(error || localError) && <p className="modal-error">{localError ?? error}</p>}
-        {notice && (
-          <p className="save-note" role="status" aria-live="polite">
-            {notice}
-          </p>
-        )}
-        {loading ? (
-          <p className="muted pad">Loading connections…</p>
-        ) : connections.length === 0 ? (
-          <div className="key-empty">
-            <p>No platform connections yet.</p>
-            <span className="key-empty-hint">Connect GitHub or Supabase to scan your repositories and projects.</span>
-          </div>
-        ) : (
-          connections.map((c) => {
-            const kindTitle = providerTitle(c);
-            const subject =
-              c.label ||
-              (c.type === "github" ? c.githubUsername : c.projectName || c.projectRef) ||
-              kindTitle;
-            const coverage = coverageSummary(c);
-            const webhookUrl = apiUrl(`/api/webhooks/github/${c.id}`);
-            return (
-              <div className="record" key={c.id}>
-                <div className="record-head">
-                  <div className="record-title">
-                    <h3>{kindTitle}</h3>
-                    <p>{subject}</p>
-                  </div>
-                  <span className="record-status">
-                    <Dot tone={scanTone(c.lastScanStatus)} />
-                    {c.lastScanStatus
-                      ? `${c.lastScanStatus[0].toUpperCase()}${c.lastScanStatus.slice(1)}`
-                      : "Connected"}
+      </div>
+      <div className="provider-catalog-grid">
+        {PROVIDER_CATALOG.map((item) => {
+          const count = countByBrand(item.id);
+          return (
+            <div className={`card provider-card ${count > 0 ? "is-connected" : ""}`} key={item.id}>
+              <div className="provider-card-top">
+                <BrandTile brand={item.id} size="lg" />
+                {count > 0 ? (
+                  <span className="provider-status-pill connected">
+                    <Dot tone="healthy" />
+                    {count} connected
                   </span>
-                </div>
-                <dl className="record-facts">
-                  <div>
-                    <dt>Credential</dt>
-                    <dd>
-                      <code>{c.preview}</code>
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>Last scan</dt>
-                    <dd>{c.lastCheckedAt ? shortDate(c.lastCheckedAt) : "Never scanned"}</dd>
-                  </div>
-                  <div>
-                    <dt>Added</dt>
-                    <dd>{shortDate(c.createdAt)}</dd>
-                  </div>
-                  {c.type === "supabase" && (
-                    <div>
-                      <dt>Scheduled scans</dt>
-                      <dd>
-                        {c.autoScanEnabled === false
-                          ? "Paused"
-                          : c.nextScanAt
-                            ? `${supabaseIntervalLabel(c.scanIntervalMinutes ?? 360)} · next ${shortDate(c.nextScanAt)}`
-                            : supabaseIntervalLabel(c.scanIntervalMinutes ?? 360)}
-                      </dd>
-                    </div>
-                  )}
-                  {coverage && (
-                    <div className="record-fact-wide">
-                      <dt>Last scan coverage</dt>
-                      <dd>{coverage}</dd>
-                    </div>
-                  )}
-                  {c.lastScanError && (
-                    <div className="record-fact-wide">
-                      <dt>Last scan note</dt>
-                      <dd>{c.lastScanError}</dd>
-                    </div>
-                  )}
-                  {c.type === "github" && (
-                    <div className="record-fact-wide">
-                      <dt>Webhook URL</dt>
-                      <dd className="record-url">
-                        <code>{webhookUrl}</code>
+                ) : (
+                  <span className="provider-status-pill">{item.category}</span>
+                )}
+              </div>
+              <div className="provider-card-copy">
+                <strong>{item.label}</strong>
+                <p>{item.summary}</p>
+              </div>
+              <Button
+                dark={count === 0 && item.id === "github"}
+                onClick={() => {
+                  setLocalError(null);
+                  setModalBrand(item.id);
+                }}
+                disabled={busy !== null}
+              >
+                {count > 0 ? `+ Add ${item.label}` : `Connect ${item.label}`}
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+
+  const activeModalSpec = PROVIDER_CATALOG.find((p) => p.id === modalBrand) ?? null;
+
+  return (
+    <div className="connections-layout">
+      {(error || localError) && <p className="modal-error">{localError ?? error}</p>}
+      {notice && (
+        <p className="save-note" role="status" aria-live="polite">
+          {notice}
+        </p>
+      )}
+
+      {loading ? (
+        <div className="card conn-loading">Loading platform connections…</div>
+      ) : connections.length === 0 ? (
+        renderCatalogSection(
+          "Connect your code & database platforms",
+          "100% read-only access. Connect platforms here or attach them directly when adding a website.",
+        )
+      ) : (
+        <>
+          <section className="conn-section">
+            <div className="conn-section-head">
+              <div>
+                <h3>Connected platforms ({connections.length})</h3>
+                <p>
+                  Manage repositories, run on-demand checks, or adjust automatic scan schedules.
+                </p>
+              </div>
+            </div>
+
+            <div className="conn-cards-stack">
+              {connections.map((c) => {
+                const brand = connectionBrand(c);
+                const kindTitle = providerTitle(c);
+                const subject =
+                  c.label ||
+                  (c.type === "github"
+                    ? `@${c.githubUsername ?? "github"}`
+                    : c.projectName || c.projectRef) ||
+                  kindTitle;
+                const coverage = coverageSummary(c);
+                const linkedSites = sitesUsingConnection(c);
+                const isReposOpen = openRepoConnId === c.id;
+                const scheduleValue =
+                  c.autoScanEnabled === false ? "off" : String(c.scanIntervalMinutes ?? 360);
+
+                return (
+                  <div className="card conn-card" key={c.id}>
+                    <div className="conn-card-main">
+                      <div className="conn-card-identity">
+                        <BrandTile brand={brand} size="md" />
+                        <div className="conn-card-titles">
+                          <div className="conn-card-title-row">
+                            <strong>{subject}</strong>
+                            <span className="conn-kind-badge">{kindTitle}</span>
+                            <span className="conn-state-pill">
+                              <Dot tone={scanTone(c.lastScanStatus)} />
+                              {c.lastScanStatus
+                                ? `${c.lastScanStatus[0].toUpperCase()}${c.lastScanStatus.slice(1)}`
+                                : "Connected"}
+                            </span>
+                          </div>
+                          <div className="conn-card-meta">
+                            <code>{c.preview}</code>
+                            <span>·</span>
+                            <span>
+                              {c.lastCheckedAt
+                                ? `Scanned ${relTime(c.lastCheckedAt)}`
+                                : "Not scanned yet"}
+                            </span>
+                            {linkedSites.length > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="conn-linked-sites">
+                                  Used by {linkedSites.join(", ")}
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="conn-card-controls">
+                        {c.type === "github" ? (
+                          <>
+                            <Button
+                              dark={!isReposOpen}
+                              onClick={() => void toggleReposDrawer(c.id)}
+                              disabled={busy !== null}
+                            >
+                              {isReposOpen ? "Hide repos" : "Repositories"}
+                            </Button>
+                            <Button
+                              onClick={() => {
+                                setWebhookId(c.id);
+                                setWebhookSecretState("");
+                              }}
+                              disabled={busy !== null}
+                            >
+                              Webhook
+                            </Button>
+                          </>
+                        ) : (
+                          <>
+                            <select
+                              className="status-select schedule-select"
+                              aria-label={`Automatic scan schedule for ${subject}`}
+                              value={scheduleValue}
+                              disabled={busy !== null}
+                              onChange={(e) =>
+                                void changeBackendSchedule(
+                                  c.id,
+                                  e.target.value,
+                                  c.scanIntervalMinutes ?? 360,
+                                )
+                              }
+                            >
+                              <option value="off">Auto-scan: Off</option>
+                              {SUPABASE_INTERVAL_OPTIONS.map((opt) => (
+                                <option value={String(opt.value)} key={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            <Button
+                              dark
+                              onClick={() => void runScan(c.id, "supabase")}
+                              disabled={busy !== null}
+                            >
+                              {busy === `scan-${c.id}` ? "Scanning…" : "Scan now"}
+                            </Button>
+                          </>
+                        )}
                         <button
                           type="button"
-                          className="link-button"
-                          onClick={() => void copyText(`url-${c.id}`, webhookUrl)}
+                          className="conn-remove-btn"
+                          onClick={() => void removeConnection(c.id, c.type, subject)}
                           disabled={busy !== null}
                         >
-                          {copiedId === `url-${c.id}` ? "Copied" : "Copy URL"}
+                          {busy === `remove-${c.id}` ? "…" : "Disconnect"}
                         </button>
-                      </dd>
+                      </div>
                     </div>
-                  )}
-                </dl>
-                <div className="record-actions">
-                  <button
-                    type="button"
-                    className="button dark"
-                    onClick={() => {
-                      if (c.type === "supabase") {
-                        void runScan(c.id, "supabase");
-                      } else {
-                        void loadRepos(c.id);
-                      }
-                    }}
-                    disabled={busy !== null}
-                  >
-                    {busy === `scan-${c.id}`
-                      ? "Scanning…"
-                      : c.type === "github"
-                        ? "Choose repository…"
-                        : "Scan now"}
-                  </button>
-                  {c.type === "github" && (
-                    <button
-                      type="button"
-                      className="button"
-                      onClick={() => {
-                        setWebhookId(c.id);
-                        setWebhookSecretState("");
-                      }}
-                      disabled={busy !== null}
-                    >
-                      Webhook secret
-                    </button>
-                  )}
-                  {c.type === "supabase" && (
-                    <>
-                      <select
-                        className="status-select schedule-select"
-                        aria-label={`Scan interval for ${subject}`}
-                        value={c.scanIntervalMinutes ?? 360}
-                        disabled={busy !== null}
-                        onChange={(e) =>
-                          void updateSchedule(c.id, {
-                            scanIntervalMinutes: Number(e.target.value),
-                            autoScanEnabled: c.autoScanEnabled ?? true,
-                          })
-                        }
-                      >
-                        {SUPABASE_INTERVAL_OPTIONS.map((option) => (
-                          <option value={option.value} key={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className="button"
-                        disabled={busy !== null}
-                        onClick={() =>
-                          void updateSchedule(c.id, {
-                            autoScanEnabled: c.autoScanEnabled === false,
-                          })
-                        }
-                      >
-                        {busy === `schedule-${c.id}`
-                          ? "Saving…"
-                          : c.autoScanEnabled === false
-                            ? "Enable schedule"
-                            : "Pause schedule"}
-                      </button>
-                    </>
-                  )}
-                  <Button onClick={() => removeConnection(c.id, c.type)} disabled={busy !== null}>
-                    {busy === `remove-${c.id}` ? "Removing…" : "Remove"}
-                  </Button>
-                </div>
-              </div>
-            );
-          })
-        )}
-      </section>
 
-      {reposConnectionId && (
-        <section className="card setting-list">
-          <div className="setting-title">
-            <h3>
-              Repositories for{" "}
-              {connections.find((c) => c.id === reposConnectionId)?.label ??
-                connections.find((c) => c.id === reposConnectionId)?.githubUsername ??
-                "this connection"}
-            </h3>
-            <p>
-              Scan immediately or opt any repository into scheduled daily/weekly scans to catch new
-              OSV advisories even without pushes.
-            </p>
-            <div className="title-actions">
-              <button
-                type="button"
-                className="button"
-                onClick={() => {
-                  setReposConnectionId(null);
-                  setRepos([]);
-                  setReposError(null);
-                }}
-              >
-                Close
-              </button>
+                    {(coverage || c.lastScanError) && (
+                      <div className="conn-card-foot">
+                        {coverage && <span>{coverage}</span>}
+                        {c.lastScanError && (
+                          <span className="conn-card-error">{c.lastScanError}</span>
+                        )}
+                      </div>
+                    )}
+
+                    {c.type === "github" && isReposOpen && (
+                      <div className="conn-repo-drawer">
+                        <div className="conn-repo-drawer-head">
+                          <strong>Repositories visible to {subject}</strong>
+                          {repos.length > 4 && (
+                            <input
+                              value={repoFilter}
+                              onChange={(e) => setRepoFilter(e.target.value)}
+                              placeholder="Filter repositories…"
+                              aria-label="Filter repositories"
+                            />
+                          )}
+                        </div>
+
+                        {reposLoading && <p className="muted">Loading repositories…</p>}
+                        {reposError && <p className="modal-error">{reposError}</p>}
+                        {!reposLoading && !reposError && repos.length === 0 && (
+                          <p className="muted">
+                            No repositories visible to this token. Ensure it has Contents read-only
+                            access.
+                          </p>
+                        )}
+
+                        {!reposLoading && !reposError && filteredRepos.length > 0 && (
+                          <div className="conn-repo-list">
+                            {filteredRepos.map((repo) => {
+                              const sched = repoSchedules[repo.full_name];
+                              const schedVal =
+                                sched?.autoScanEnabled === true
+                                  ? String(sched.scanIntervalMinutes ?? 1440)
+                                  : "off";
+                              const siteUsingRepo = sites.find(
+                                (s) =>
+                                  resolveSiteLinkedAssets(s, connections).githubRepo?.toLowerCase() ===
+                                  repo.full_name.toLowerCase(),
+                              );
+
+                              return (
+                                <div className="conn-repo-row" key={repo.full_name}>
+                                  <div className="conn-repo-info">
+                                    <BrandIcon brand="github" size={14} />
+                                    <code>{repo.full_name}</code>
+                                    <span className="tag">
+                                      {repo.private ? "Private" : "Public"}
+                                    </span>
+                                    {siteUsingRepo && (
+                                      <span className="tag">
+                                        Website: {siteUsingRepo.domain}
+                                      </span>
+                                    )}
+                                    {sched?.lastScannedAt && (
+                                      <small>Scanned {shortDate(sched.lastScannedAt)}</small>
+                                    )}
+                                  </div>
+
+                                  <div className="conn-repo-actions">
+                                    <select
+                                      className="status-select schedule-select"
+                                      aria-label={`Schedule for ${repo.full_name}`}
+                                      value={schedVal}
+                                      disabled={busy !== null}
+                                      onChange={(e) =>
+                                        void changeRepoSchedule(
+                                          c.id,
+                                          repo.owner,
+                                          repo.name,
+                                          e.target.value,
+                                        )
+                                      }
+                                    >
+                                      <option value="off">Auto-scan: Off</option>
+                                      {GITHUB_INTERVAL_OPTIONS.map((opt) => (
+                                        <option value={String(opt.value)} key={opt.value}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                    <Button
+                                      dark
+                                      disabled={busy !== null}
+                                      onClick={() =>
+                                        void runScan(c.id, "github", {
+                                          owner: repo.owner,
+                                          repo: repo.name,
+                                        })
+                                      }
+                                    >
+                                      {busy === `scan-${c.id}-${repo.full_name}`
+                                        ? "Scanning…"
+                                        : "Scan"}
+                                    </Button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
-          </div>
-          {reposLoading && <p className="muted pad">Loading repositories…</p>}
-          {reposError && <p className="modal-error">{reposError}</p>}
-          {!reposLoading && !reposError && repos.length === 0 && (
-            <div className="key-empty">
-              <p>No repositories are visible to this token.</p>
-              <span className="key-empty-hint">
-                Confirm the token belongs to this account or organization and has Contents
-                read access, then reconnect it.
-              </span>
-            </div>
+          </section>
+
+          {renderCatalogSection(
+            "Add another platform",
+            "Connect an additional repository account or database backend.",
           )}
-          {repos.map((repo) => {
-            const sched = repoSchedules[repo.full_name];
-            const autoEnabled = sched?.autoScanEnabled === true;
-            const interval = sched?.scanIntervalMinutes ?? 1440;
-            const schedBusy = busy === `gh-schedule-${repo.full_name}`;
-            return (
-              <div className="record record-compact" key={repo.full_name}>
-                <div className="record-head">
-                  <div className="record-title">
-                    <h3>{repo.name}</h3>
-                    <p>
-                      {repo.owner}/{repo.name} · {repo.private ? "Private" : "Public"}
-                      {autoEnabled && sched?.nextScanAt
-                        ? ` · scheduled ${githubIntervalLabel(interval).toLowerCase()} (next ${shortDate(sched.nextScanAt)})`
-                        : ""}
-                    </p>
-                  </div>
-                  <div className="record-actions inline-actions">
-                    <select
-                      className="status-select schedule-select"
-                      aria-label={`Schedule interval for ${repo.full_name}`}
-                      value={interval}
-                      disabled={busy !== null}
-                      onChange={(e) =>
-                        void toggleRepoSchedule(
-                          reposConnectionId,
-                          repo.owner,
-                          repo.name,
-                          true,
-                          Number(e.target.value),
-                        )
-                      }
-                    >
-                      {GITHUB_INTERVAL_OPTIONS.map((opt) => (
-                        <option value={opt.value} key={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="button"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void toggleRepoSchedule(
-                          reposConnectionId,
-                          repo.owner,
-                          repo.name,
-                          !autoEnabled,
-                          interval,
-                        )
-                      }
-                    >
-                      {schedBusy
-                        ? "Saving…"
-                        : autoEnabled
-                          ? "Pause schedule"
-                          : "Enable schedule"}
-                    </button>
-                    <button
-                      type="button"
-                      className="button dark"
-                      onClick={() => {
-                        const [owner, name] = repo.full_name.split("/");
-                        void runScan(reposConnectionId, "github", { owner, repo: name });
-                      }}
-                      disabled={busy !== null}
-                    >
-                      {busy === `scan-${reposConnectionId}-${repo.full_name}` ? "Scanning…" : "Scan now"}
-                    </button>
-                  </div>
+        </>
+      )}
+
+      {modalBrand && activeModalSpec && (
+        <div className="modal-wrap">
+          <button type="button" className="modal-scrim" onClick={closeAddForm} aria-label="Close" />
+          <div
+            className="modal card"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="connect-provider-title"
+          >
+            <div className="modal-head">
+              <div className="modal-brand-head">
+                <BrandTile brand={modalBrand as BrandId} size="md" />
+                <div>
+                  <h2 id="connect-provider-title">Connect {activeModalSpec.label}</h2>
+                  <p>{activeModalSpec.summary}</p>
                 </div>
               </div>
-            );
-          })}
-        </section>
-      )}
-
-      {addType === "github" && (
-        <div className="modal-wrap">
-          <button type="button" className="modal-scrim" onClick={closeAddForm} aria-label="Close" />
-          <div
-            className="modal card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="connect-github-title"
-          >
-            <div className="modal-head">
-              <div>
-                <h2 id="connect-github-title">Connect GitHub</h2>
-                <p>
-                  Read-only access to the repositories you choose. Bulwark never writes to them and
-                  the token is encrypted at rest.
-                </p>
-              </div>
               <button type="button" className="modal-close" onClick={closeAddForm} aria-label="Close">
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" /></svg>
               </button>
             </div>
+
             <form
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
                 void submitConnection();
               }}
             >
-              <div className="field-block">
-                <label htmlFor="gh-username">GitHub username or organization</label>
-                <input
-                  id="gh-username"
-                  autoComplete="off"
-                  autoFocus
-                  value={ghUsername}
-                  onChange={(e) => setGhUsername(e.target.value)}
-                  placeholder="octocat"
-                />
-              </div>
-              <div className="field-block">
-                <label htmlFor="gh-token">Personal access token (read-only)</label>
-                <input
-                  id="gh-token"
-                  type="password"
-                  autoComplete="off"
-                  value={ghToken}
-                  onChange={(e) => setGhToken(e.target.value)}
-                  placeholder="github_pat_…"
-                />
-                <small className="field-help">
-                  A fine-grained token with Contents and Metadata read-only is enough. Create it in
-                  GitHub under Settings → Developer settings → Personal access tokens.
-                </small>
-              </div>
-              {localError && <p className="modal-error">{localError}</p>}
-              <div className="modal-actions">
-                <button type="button" className="button" onClick={closeAddForm}>
-                  Cancel
-                </button>
-                <button type="submit" className="button dark" disabled={busy !== null}>
-                  {busy !== null ? "Adding…" : "Connect"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+              {modalBrand !== "github" && (
+                <div className="provider-pills" role="tablist" aria-label="Database provider">
+                  {PROVIDER_CATALOG.filter((p) => p.id !== "github").map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      className={`summary-chip provider-chip ${modalBrand === item.id ? "active" : ""}`}
+                      onClick={() => {
+                        setModalBrand(item.id);
+                        setLocalError(null);
+                      }}
+                    >
+                      <BrandIcon brand={item.id} size={13} />
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
 
-      {addType === "supabase" && (
-        <div className="modal-wrap">
-          <button type="button" className="modal-scrim" onClick={closeAddForm} aria-label="Close" />
-          <div
-            className="modal card"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="connect-supabase-title"
-          >
-            <div className="modal-head">
-              <div>
-                <h2 id="connect-supabase-title">Connect Data Backend</h2>
-                <p>
-                  100% read-only external posture checks across Supabase, Firebase, Convex, and
-                  PocketBase (0 bytes of user row values read).
-                </p>
-              </div>
-              <button type="button" className="modal-close" onClick={closeAddForm} aria-label="Close">
-                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M6.28 5.22a.75.75 0 00-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 101.06 1.06L10 11.06l3.72 3.72a.75.75 0 101.06-1.06L11.06 10l3.72-3.72a.75.75 0 00-1.06-1.06L10 8.94 6.28 5.22z" /></svg>
-              </button>
-            </div>
-            <form
-              onSubmit={(e: FormEvent) => {
-                e.preventDefault();
-                void submitConnection();
-              }}
-            >
-              <div className="provider-pills" role="tablist" aria-label="Backend provider">
-                {BACKEND_PROVIDERS.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    className={`summary-chip ${backendProvider === item.id ? "active" : ""}`}
-                    onClick={() => {
-                      setBackendProvider(item.id);
-                      setLocalError(null);
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-
-              {backendProvider === "supabase" && (
+              {modalBrand === "github" && (
                 <>
                   <div className="field-block">
-                    <label htmlFor="sb-ref">Project ref</label>
+                    <label htmlFor="gh-username">GitHub username or organization</label>
+                    <input
+                      id="gh-username"
+                      autoComplete="off"
+                      autoFocus
+                      value={ghUsername}
+                      onChange={(e) => setGhUsername(e.target.value)}
+                      placeholder="octocat"
+                    />
+                  </div>
+                  <div className="field-block">
+                    <label htmlFor="gh-token">Read-only personal access token</label>
+                    <input
+                      id="gh-token"
+                      type="password"
+                      autoComplete="off"
+                      value={ghToken}
+                      onChange={(e) => setGhToken(e.target.value)}
+                      placeholder="github_pat_…"
+                    />
+                    <small className="field-help">
+                      Create a fine-grained token with Contents: Read-only in GitHub Settings →
+                      Developer settings. Encrypted at rest.
+                    </small>
+                  </div>
+                </>
+              )}
+
+              {modalBrand === "supabase" && (
+                <>
+                  <div className="field-block">
+                    <label htmlFor="sb-ref">Supabase project ref</label>
                     <input
                       id="sb-ref"
                       autoComplete="off"
@@ -782,11 +807,11 @@ export function ConnectionsSection({
                       placeholder="abcdefghijklmnop"
                     />
                     <small className="field-help">
-                      The subdomain in https://&lt;ref&gt;.supabase.co.
+                      From https://&lt;ref&gt;.supabase.co in your Supabase project settings.
                     </small>
                   </div>
                   <div className="field-block">
-                    <label htmlFor="sb-key">Publishable (anon) key</label>
+                    <label htmlFor="sb-key">Publishable / anon key</label>
                     <input
                       id="sb-key"
                       type="password"
@@ -796,14 +821,14 @@ export function ConnectionsSection({
                       placeholder="sb_publishable_… or eyJ…"
                     />
                     <small className="field-help">
-                      Service-role and sb_secret_ keys are refused. Optional policy-level RLS uses
-                      supabase/customer/bulwark_check_rls.sql.
+                      Service-role keys are refused — Bulwark only tests what public visitors can
+                      reach.
                     </small>
                   </div>
                 </>
               )}
 
-              {backendProvider === "firebase" && (
+              {modalBrand === "firebase" && (
                 <>
                   <div className="field-block">
                     <label htmlFor="fb-ref">Firebase project ID</label>
@@ -813,7 +838,7 @@ export function ConnectionsSection({
                       autoFocus
                       value={sbRef}
                       onChange={(e) => setSbRef(e.target.value)}
-                      placeholder="my-vibe-app-123"
+                      placeholder="my-app-123"
                     />
                   </div>
                   <div className="field-block">
@@ -823,7 +848,7 @@ export function ConnectionsSection({
                       autoComplete="off"
                       value={sbUrl}
                       onChange={(e) => setSbUrl(e.target.value)}
-                      placeholder="https://my-vibe-app-123-default-rtdb.firebaseio.com"
+                      placeholder="https://my-app-123-default-rtdb.firebaseio.com"
                     />
                   </div>
                   <div className="field-block">
@@ -833,17 +858,13 @@ export function ConnectionsSection({
                       autoComplete="off"
                       value={sbKey}
                       onChange={(e) => setSbKey(e.target.value)}
-                      placeholder="AIza… (never paste a service-account JSON key)"
+                      placeholder="AIza… (never service-account JSON)"
                     />
-                    <small className="field-help">
-                      Probes Cloud Firestore, Realtime Database, and Cloud Storage buckets for
-                      unauthenticated Test Mode access.
-                    </small>
                   </div>
                 </>
               )}
 
-              {backendProvider === "convex" && (
+              {modalBrand === "convex" && (
                 <div className="field-block">
                   <label htmlFor="cvx-ref">Convex deployment slug</label>
                   <input
@@ -854,16 +875,13 @@ export function ConnectionsSection({
                     onChange={(e) => setSbRef(e.target.value)}
                     placeholder="happy-otter-123"
                   />
-                  <small className="field-help">
-                    From https://&lt;slug&gt;.convex.cloud. Pair with GitHub so Bulwark also scans
-                    convex/*.ts mutations for missing ctx.auth.getUserIdentity() checks.
-                  </small>
+                  <small className="field-help">From https://&lt;slug&gt;.convex.cloud.</small>
                 </div>
               )}
 
-              {backendProvider === "pocketbase" && (
+              {modalBrand === "pocketbase" && (
                 <div className="field-block">
-                  <label htmlFor="pb-url">PocketBase public URL</label>
+                  <label htmlFor="pb-url">PocketBase URL</label>
                   <input
                     id="pb-url"
                     autoComplete="off"
@@ -872,31 +890,30 @@ export function ConnectionsSection({
                     onChange={(e) => setSbUrl(e.target.value)}
                     placeholder="https://pb.yourdomain.com"
                   />
-                  <small className="field-help">
-                    Checks /api/health and verifies Collection List/View API Rules are not left
-                    publicly readable without authentication.
-                  </small>
                 </div>
               )}
 
-              <div className="field-block">
-                <label htmlFor="sb-name">Display label (optional)</label>
-                <input
-                  id="sb-name"
-                  autoComplete="off"
-                  value={sbName}
-                  onChange={(e) => setSbName(e.target.value)}
-                  placeholder="Production DB"
-                />
-              </div>
+              {modalBrand !== "github" && (
+                <div className="field-block">
+                  <label htmlFor="sb-name">Label (optional)</label>
+                  <input
+                    id="sb-name"
+                    autoComplete="off"
+                    value={sbName}
+                    onChange={(e) => setSbName(e.target.value)}
+                    placeholder="Production DB"
+                  />
+                </div>
+              )}
+
               {localError && <p className="modal-error">{localError}</p>}
               <div className="modal-actions">
-                <button type="button" className="button" onClick={closeAddForm}>
+                <Button type="button" onClick={closeAddForm}>
                   Cancel
-                </button>
-                <button type="submit" className="button dark" disabled={busy !== null}>
-                  {busy !== null ? "Adding…" : "Connect"}
-                </button>
+                </Button>
+                <Button type="submit" dark disabled={busy !== null}>
+                  {busy !== null ? "Connecting…" : `Connect ${activeModalSpec.label}`}
+                </Button>
               </div>
             </form>
           </div>
@@ -918,12 +935,12 @@ export function ConnectionsSection({
             aria-labelledby="webhook-title"
           >
             <div className="modal-head">
-              <div>
-                <h2 id="webhook-title">GitHub webhook secret</h2>
-                <p>
-                  GitHub signs each delivery with this secret, so unsigned or mismatched requests
-                  are rejected. Deliveries are de-duplicated by delivery ID.
-                </p>
+              <div className="modal-brand-head">
+                <BrandTile brand="github" size="md" />
+                <div>
+                  <h2 id="webhook-title">GitHub push webhook</h2>
+                  <p>Automatically scan repositories whenever new commits are pushed.</p>
+                </div>
               </div>
               <button
                 type="button"
@@ -937,15 +954,25 @@ export function ConnectionsSection({
             <form
               onSubmit={(e: FormEvent) => {
                 e.preventDefault();
-                if (webhookSecret.trim().length >= 16) void setWebhookSecret(webhookId, webhookSecret);
+                if (webhookSecret.trim().length >= 16) void saveWebhookSecret(webhookId, webhookSecret);
               }}
             >
-              <div className="modal-url">
-                <span>Webhook URL</span>
-                <code>{apiUrl(`/api/webhooks/github/${webhookId}`)}</code>
+              <div className="verify-box">
+                <small>PAYLOAD URL</small>
+                <div className="code-line">
+                  <code>{apiUrl(`/api/webhooks/github/${webhookId}`)}</code>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void copyText(`url-${webhookId}`, apiUrl(`/api/webhooks/github/${webhookId}`))
+                    }
+                  >
+                    {copiedId === `url-${webhookId}` ? "Copied" : "Copy"}
+                  </button>
+                </div>
               </div>
               <div className="field-block">
-                <label htmlFor="webhook-secret">Webhook secret (at least 16 characters)</label>
+                <label htmlFor="webhook-secret">Webhook secret (16+ characters)</label>
                 <input
                   id="webhook-secret"
                   type="password"
@@ -953,30 +980,26 @@ export function ConnectionsSection({
                   autoFocus
                   value={webhookSecret}
                   onChange={(e) => setWebhookSecretState(e.target.value)}
-                  placeholder="Enter a random secret string"
+                  placeholder="Paste the same secret into GitHub Webhooks"
                 />
-                <small className="field-help">
-                  Use each connection's own URL. Two connections sharing one secret make deliveries
-                  ambiguous, so those requests are refused.
-                </small>
               </div>
               {localError && <p className="modal-error">{localError}</p>}
               <div className="modal-actions">
-                <button type="button" className="button" onClick={() => setWebhookId(null)}>
+                <Button type="button" onClick={() => setWebhookId(null)}>
                   Cancel
-                </button>
-                <button
+                </Button>
+                <Button
                   type="submit"
-                  className="button dark"
+                  dark
                   disabled={busy !== null || webhookSecret.trim().length < 16}
                 >
                   {busy !== null ? "Saving…" : "Save secret"}
-                </button>
+                </Button>
               </div>
             </form>
           </div>
         </div>
       )}
-    </>
+    </div>
   );
 }

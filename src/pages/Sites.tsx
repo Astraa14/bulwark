@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { BrandIcon } from "@/components/BrandLogo";
 import { Button, Dot, PageTitle } from "@/components/Ui";
 import { STACK_OPTIONS, healthKey, intervalLabel, siteHealth } from "@/lib/scanOutcomes";
 import { findingBelongsToSite, resolveSiteLinkedAssets } from "@/lib/siteBindings";
@@ -212,7 +213,10 @@ export function Sites({
             </div>
             {filtered.map((s) => {
               const health = siteHealth(s, findings, connections);
-              const { githubRepo, backendLabel } = resolveSiteLinkedAssets(s, connections);
+              const { githubRepo, backendConnection, backendLabel } = resolveSiteLinkedAssets(
+                s,
+                connections,
+              );
               const openCount = findings.filter(
                 (f) => f.status === "open" && findingBelongsToSite(f, s, connections),
               ).length;
@@ -228,16 +232,21 @@ export function Sites({
                           onClick={() => onEditLinks(s)}
                           title={`Linked GitHub repository: ${githubRepo} (click to edit)`}
                         >
-                          Repo: {githubRepo}
+                          <BrandIcon brand="github" size={12} />
+                          {githubRepo}
                         </button>
                       ) : null}
-                      {backendLabel ? (
+                      {backendLabel && backendConnection ? (
                         <button
                           type="button"
                           className="site-link-pill linked"
                           onClick={() => onEditLinks(s)}
                           title={`Linked database: ${backendLabel} (click to edit)`}
                         >
+                          <BrandIcon
+                            brand={backendConnection.backendProvider ?? "supabase"}
+                            size={12}
+                          />
                           {backendLabel}
                         </button>
                       ) : null}

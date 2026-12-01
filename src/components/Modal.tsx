@@ -21,6 +21,7 @@ import {
   type SiteRow,
   type SiteStack,
 } from "@/lib/workspace";
+import { BrandIcon, BrandTile } from "./BrandLogo";
 import { Button, Dot } from "./Ui";
 
 const BACKEND_TABS: { id: BackendProvider; label: string }[] = [
@@ -329,9 +330,12 @@ export function Modal({
       {/* 1. GitHub Repository for this website */}
       <div className={`attach-box ${ghMode !== "none" ? "open" : ""}`}>
         <div className="attach-box-head">
-          <div>
-            <strong>Code repository</strong>
-            <span>Optional · GitHub</span>
+          <div className="attach-box-identity">
+            <BrandTile brand="github" size="sm" />
+            <div>
+              <strong>Code repository</strong>
+              <span>Optional · GitHub</span>
+            </div>
           </div>
           {ghMode === "none" ? (
             <button
@@ -466,9 +470,20 @@ export function Modal({
       {/* 2. Database / Base for this website */}
       <div className={`attach-box ${dbMode !== "none" ? "open" : ""}`}>
         <div className="attach-box-head">
-          <div>
-            <strong>Database / Base</strong>
-            <span>Optional · Supabase, Firebase, Convex, PocketBase</span>
+          <div className="attach-box-identity">
+            <BrandTile
+              brand={
+                dbMode === "new"
+                  ? backendProvider
+                  : backendConnections.find((c) => c.id === selectedBackendId)?.backendProvider ??
+                    "supabase"
+              }
+              size="sm"
+            />
+            <div>
+              <strong>Database / Base</strong>
+              <span>Optional · Supabase, Firebase, Convex, PocketBase</span>
+            </div>
           </div>
           {dbMode === "none" ? (
             <button
@@ -524,12 +539,13 @@ export function Modal({
                 <button
                   key={tab.id}
                   type="button"
-                  className={`summary-chip ${backendProvider === tab.id ? "active" : ""}`}
+                  className={`summary-chip provider-chip ${backendProvider === tab.id ? "active" : ""}`}
                   onClick={() => {
                     setBackendProvider(tab.id);
                     setError(null);
                   }}
                 >
+                  <BrandIcon brand={tab.id} size={13} />
                   {tab.label}
                 </button>
               ))}
